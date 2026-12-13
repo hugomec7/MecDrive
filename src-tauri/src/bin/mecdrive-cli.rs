@@ -377,7 +377,7 @@ fn cmd_download(ctx: Ctx, a: &Args) -> i32 {
                     let rk = if link.rk.is_empty() { String::new() } else { format!(",resource_key={}", link.rk) };
                     c.args(["backend", "copyid"]).arg(format!("gdrive{rk}:")).arg(&link.id).arg(&target);
                 }
-                c.args(["--ignore-existing", "--drive-acknowledge-abuse", "--drive-chunk-size", "64M", "--retries", "3", "--low-level-retries", "10"])
+                c.args(["--ignore-existing", "--drive-acknowledge-abuse", "--drive-chunk-size", "64M", "--retries", "3", "--low-level-retries", "10", "--timeout", "1m"])
                     .args(["--stats", "1s", "--use-json-log", "--log-level", "INFO"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())

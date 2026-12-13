@@ -23,11 +23,15 @@ No primeiro uso o app pede login no Google. O login é feito pelo rclone no seu 
 
 - Aceita um ou vários links (pasta ou arquivo), mostra a árvore com os tamanhos e você marca o que quer
 - Nunca sobrescreve nem apaga nada no destino: arquivo com o mesmo tamanho é pulado, com tamanho diferente é avisado e não é tocado
-- Continua de onde parou se o app fechar ou a conexão cair
+- Continua de onde parou se o app fechar ou a conexão cair, e reabre com a lista de antes (marcações, nomes e opções)
+- Recomeça um vídeo do zero com um clique, sem mexer nos outros; um arquivo parado por 3 minutos é retomado sozinho
 - Quatro modos de ver o conteúdo: árvore, lista, grade e navegar por pastas como no Drive
 - Renomear pastas e arquivos na própria lista antes de baixar (muda só o nome no disco)
+- Criar pastas na lista e arrastar vídeos e pastas para elas antes de baixar, como no Windows (também pelo botão direito)
+- Locais de salvamento salvos com nome e recentes, para trocar o destino com um clique
+- Abrir no navegador ou copiar o link do Drive de cada pasta e vídeo
 - Subpasta, prefixo e sufixo nos nomes, manter ou não a pasta raiz do link, downloads simultâneos
-- Opcional, para quem usa o Mec Encoder 0.3.12 ou mais novo: adiciona os vídeos baixados à fila dele ao concluir, sem converter
+- Opcional, para quem usa o Mec Encoder 0.3.12 ou mais novo: cada vídeo vai para ele assim que termina de baixar, só na fila ou já convertendo, com uma predefinição para cada vídeo
 - Troca caracteres que o Windows não aceita em nomes (uma pasta `11/22/26` vira `11-22-26`)
 - Mostra o espaço livre do disco de destino antes de baixar
 - Progresso por arquivo e geral, pausar, cancelar, histórico, aviso de versão nova

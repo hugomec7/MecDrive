@@ -153,6 +153,8 @@ async fn rcd_start(app: AppHandle) -> Result<(), String> {
             .args(["--log-level", "INFO", "--use-json-log"])
             .args(["--drive-chunk-size", "64M", "--drive-acknowledge-abuse"])
             .args(["--transfers", "4", "--retries", "3", "--low-level-retries", "10"])
+            // o Google às vezes deixa a conexão aberta sem mandar nada: derruba e reabre depois de 1 min parado (o padrão é 5 min)
+            .args(["--timeout", "1m"])
             .args(["--rc-job-expire-duration", "24h"])
             .creation_flags(NO_WINDOW)
             .stdin(Stdio::null())
@@ -384,8 +386,20 @@ fn reveal(path: String) -> Result<(), String> {
     Command::new("explorer.exe").raw_arg(format!("/select,\"{p}\"")).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// "1.1.1" vira [1,1,1,1] e "1.1.1-teste.2" vira [1,1,1,0,2]: uma versão de teste fica abaixo da final com o mesmo número.
 fn version_parts(v: &str) -> Vec<u32> {
-    v.trim_start_matches(['v', 'V']).split(['.', '-']).map(|x| x.parse().unwrap_or(0)).collect()
+    let v = v.trim_start_matches(['v', 'V']);
+    let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+    let mut parts: Vec<u32> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    parts.resize(3, 0);
+    match pre {
+        None => parts.push(1),
+        Some(p) => {
+            parts.push(0);
+            parts.extend(p.split('.').filter_map(|x| x.parse::<u32>().ok()));
+        }
+    }
+    parts
 }
 
 /// Consulta a última release publicada no GitHub e diz se é mais nova que esta versão.
@@ -425,6 +439,80 @@ fn open_url(url: String) -> Result<(), String> {
     Command::new("explorer.exe").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Abre no navegador a pasta ou o arquivo do Drive. O endereço é montado aqui, a partir do código do link,
+/// então só abre página do drive.google.com.
+#[tauri::command]
+fn open_drive(id: String, kind: String, rk: Option<String>) -> Result<(), String> {
+    let ok = |s: &str| !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !ok(&id) {
+        return Err("link inválido".to_string());
+    }
+    // "open?id=" serve para pasta e arquivo: usado quando não se sabe o tipo (links antigos do histórico)
+    let mut url = match kind.as_str() {
+        "folder" => format!("https://drive.google.com/drive/folders/{id}?"),
+        "file" => format!("https://drive.google.com/file/d/{id}/view?"),
+        _ => format!("https://drive.google.com/open?id={id}&"),
+    };
+    if let Some(rk) = rk.filter(|r| !r.is_empty()) {
+        if !ok(&rk) {
+            return Err("link inválido".to_string());
+        }
+        url.push_str("resourcekey=");
+        url.push_str(&rk);
+    }
+    let url = url.trim_end_matches(['?', '&']).to_string();
+    Command::new("explorer.exe").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn OpenClipboard(owner: *mut c_void) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+    fn CloseClipboard() -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+    fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+    fn GlobalUnlock(mem: *mut c_void) -> i32;
+    fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+}
+
+/// Copia um texto para a área de transferência pela API do Windows
+/// (o WebView recusa copiar quando a janela não está em foco).
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    // SAFETY: memória global alocada e preenchida aqui; depois do SetClipboardData ela passa a ser do Windows
+    unsafe {
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 { opened = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(30)); // outro programa pode estar usando
+        }
+        if !opened {
+            return Err("a área de transferência está ocupada".to_string());
+        }
+        EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        let ok = !mem.is_null() && {
+            let dst = GlobalLock(mem) as *mut u16;
+            if dst.is_null() { false } else {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                GlobalUnlock(mem);
+                !SetClipboardData(CF_UNICODETEXT, mem).is_null()
+            }
+        };
+        if !ok && !mem.is_null() { GlobalFree(mem); }
+        CloseClipboard();
+        if ok { Ok(()) } else { Err("não consegui copiar".to_string()) }
+    }
+}
+
 // ---- Mec Encoder (opcional): ele observa uma pasta de tarefas. Com "start": false (Mec Encoder 0.3.12+)
 // os arquivos entram na fila e ficam parados, esperando a pessoa mandar converter. ----
 fn mecenc_dir() -> PathBuf {
@@ -450,9 +538,10 @@ fn mecenc_info() -> Value {
     json!({ "installed": dir.join("jobs").is_dir(), "queueOnly": queue_only, "presets": presets, "defaultPreset": default })
 }
 
-/// Coloca os arquivos na fila do Mec Encoder, sem converter, e abre o app se estiver fechado.
+/// Manda os arquivos ao Mec Encoder e abre o app se estiver fechado. Com start = false só entram na fila,
+/// parados; com start = true ele converte sozinho.
 #[tauri::command]
-fn mecenc_send(files: Vec<String>, preset: String) -> Result<String, String> {
+fn mecenc_send(files: Vec<String>, preset: String, start: Option<bool>) -> Result<String, String> {
     let jobs = mecenc_dir().join("jobs");
     if !jobs.is_dir() {
         return Err("o Mec Encoder não foi encontrado neste PC".to_string());
@@ -461,8 +550,11 @@ fn mecenc_send(files: Vec<String>, preset: String) -> Result<String, String> {
         return Err("nenhum vídeo para enviar".to_string());
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let name = format!("mecdrive-{stamp}.json");
-    let body = serde_json::to_vec_pretty(&json!({ "files": files, "preset": preset, "start": false })).map_err(|e| e.to_string())?;
+    // contador no nome: dois vídeos que terminam no mesmo milissegundo não podem gerar o mesmo pedido
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("mecdrive-{stamp}-{n}.json");
+    let body = serde_json::to_vec_pretty(&json!({ "files": files, "preset": preset, "start": start.unwrap_or(false) })).map_err(|e| e.to_string())?;
     // grava com outro nome e renomeia, para o Mec Encoder nunca ler um arquivo pela metade
     let tmp = jobs.join(format!("{name}.tmp"));
     fs::write(&tmp, body).map_err(|e| e.to_string())?;
@@ -528,6 +620,8 @@ fn main() {
             reveal,
             check_update,
             open_url,
+            open_drive,
+            copy_text,
             mecenc_info,
             mecenc_send,
             notify,

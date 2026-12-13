@@ -71,6 +71,30 @@ input{font:inherit;color:var(--text);user-select:text;-webkit-user-select:text}
 .menu hr{border:0;height:1px;background:var(--line);margin:4px 8px}
 .menu .ver{height:28px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-3);font-family:var(--mono)}
 
+/* locais de salvamento: etiquetas com o nome, dentro do quadro "Salvar em"; um clique troca o destino */
+.places{display:flex;flex-direction:column;gap:8px;padding:8px 12px 12px;box-shadow:0 1px 0 var(--line) inset}
+.places:empty{display:none}
+.chips{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.chips .ck{font-size:12px;color:var(--text-3);margin-right:4px}
+.chip{height:24px;max-width:100%;padding:0 8px;border-radius:6px;background:var(--s2);display:inline-flex;align-items:center;gap:4px;
+  font-size:12px;color:var(--text-2);white-space:nowrap;transition:background var(--t1) var(--ease),color var(--t1) var(--ease)}
+.chip:hover{background:var(--s3);color:var(--text)}
+.chip>b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.chip.cur{color:var(--accent-ink);box-shadow:0 0 0 1px rgba(77,155,255,.45) inset}
+.chip .cx{width:16px;height:16px;margin-right:-4px;border-radius:4px;display:none;place-items:center;color:var(--text-3)}
+.chip:hover .cx{display:grid}
+.chip .cx:hover{background:var(--s3);color:var(--text)}
+.chip .cx svg{width:10px;height:10px}
+.chip.add{background:none;color:var(--accent-ink);padding:0 4px}
+.chip.add:hover{background:var(--s2)}
+.chip.add svg{width:12px;height:12px}
+.chip.rec{background:none;box-shadow:0 0 0 1px var(--line) inset}
+.chip.rec:hover{background:var(--s2)}
+.pe{display:flex;align-items:center;gap:4px}
+.pe input{flex:1;min-width:0;height:24px;border-radius:6px;border:0;outline:0;background:var(--s2);color:var(--text);font:inherit;font-size:12px;padding:0 8px}
+.pe input:focus{box-shadow:0 0 0 1px var(--accent-ink) inset}
+.save-k em{font-style:normal;font-weight:500;color:var(--accent-ink);margin-left:4px}
+
 /* ---------- colunas ---------- */
 main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padding:4px 16px 16px;min-height:0}
 .left{display:flex;flex-direction:column;min-height:0;gap:12px}
@@ -173,14 +197,34 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
 .trow.dir .nm{font-weight:500}
 .trow.dir .stt{width:auto}
 .trow.link .nm{font-weight:600}
+/* pastas novas e mover vídeos */
+.trow.picked{background:rgba(77,155,255,.12)}
+.trow.picked:hover{background:rgba(77,155,255,.16)}
+.trow.drop{box-shadow:0 0 0 1px var(--accent-ink) inset;background:rgba(77,155,255,.10)}
+.trow[data-drag]{cursor:grab}
+.dragging,.dragging *{cursor:grabbing!important}
+.dghost{position:fixed;left:0;top:0;z-index:40;pointer-events:none;height:24px;padding:0 8px;border-radius:6px;display:flex;align-items:center;
+  background:#1D1D20;box-shadow:0 0 0 1px var(--accent-ink) inset,0 8px 24px rgba(0,0,0,.5);font-size:12px;color:var(--text);white-space:nowrap}
+.tree.drop{box-shadow:0 0 0 1px var(--accent-ink) inset}
+.nv{margin-left:8px;font-size:11px;font-weight:500;color:var(--accent-ink)}
+.hb.mv:hover{color:var(--accent-ink)}
+.mvmenu{width:280px;max-height:min(420px,calc(100vh - 80px));overflow:auto}
+.mvmenu .mk{font-size:12px;color:var(--text-3);padding:8px 8px 4px}
+.mvmenu button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mvmenu button.cur{color:var(--accent-ink)}
+.ctxmenu{width:240px}
 .pth{color:var(--text-3);font-weight:400;margin-left:8px}
 .sz{width:72px;text-align:right;color:var(--text-2);font-size:12px;font-family:var(--mono);flex:none}
 .stt{width:200px;flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .stt:empty{display:none}
+.stt:not(.active){width:auto} /* só a barra de progresso precisa da coluna larga: o resto deixa espaço para o nome */
 .stt .mb{width:64px;height:4px;border-radius:2px;background:var(--s3);overflow:hidden;flex:none}
 .stt .mb i{display:block;height:100%;background:var(--accent-ink);transform-origin:left;transform:scaleX(var(--p,0));transition:transform .9s linear}
 .stt.done{color:var(--green)}.stt.exists{color:var(--text-2)}.stt.conflict{color:var(--amber)}.stt.error{color:var(--red)}.stt.active{color:var(--text-2)}
 .stt svg{width:12px;height:12px}
+.stt .rs{color:var(--text-2);margin-left:-4px}
+.stt .rs:hover{color:var(--accent-ink)}
+.stt .rs svg{width:14px;height:14px}
 .rv{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--text-2);flex:none;transition:background var(--t1) var(--ease),color var(--t1) var(--ease)}
 .rv:hover{background:var(--s3);color:var(--text)}
 .rv svg{width:16px;height:16px}
@@ -207,12 +251,24 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
 .trow:hover .hb,.tile:hover .hb,.hb:focus-visible{opacity:1}
 .hb:hover{background:var(--s3);color:var(--text)}
 .hb.lx svg{width:10px;height:10px}
+/* abrir e copiar ficam sempre à vista, discretos; acendem com o mouse em cima da linha */
+.hb.web,.hb.cp{opacity:.5}
+.hb.web:hover,.hb.cp:hover{color:var(--accent-ink)}
 .hb.lx:hover{color:var(--red)}
-.th .hb{position:absolute;top:4px;right:4px}
+.th .tha{position:absolute;top:4px;right:4px;display:flex;gap:2px}
 [data-ren]{cursor:text;border-radius:4px;transition:background var(--t1) var(--ease)}
 [data-ren]:hover{background:var(--s3);box-shadow:0 0 0 2px var(--s3)}
 .row select{margin-left:auto;height:28px;padding:0 8px;border-radius:8px;border:0;background:var(--s2);color:var(--text);font:inherit;font-size:13px;outline:0}
 .row select option{background:#1D1D20}
+#encBox:not(.on) .enc-on{display:none}
+/* predefinição do Mec Encoder na linha do vídeo (e da pasta, para todos de dentro) */
+.psel{height:24px;max-width:96px;padding:0 4px;border-radius:6px;border:0;outline:0;background:var(--s2);color:var(--text-2);font:inherit;font-size:12px;flex:none;cursor:pointer;
+  transition:background var(--t1) var(--ease),color var(--t1) var(--ease)}
+.psel:hover{background:var(--s3);color:var(--text)}
+.psel.set{color:var(--accent-ink)}
+.psel option{background:#1D1D20;color:var(--text)}
+.psel:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
+.tile .psel{max-width:100%;margin-top:4px}
 .rn{width:100%;height:24px;padding:0 8px;border-radius:6px;border:0;outline:1px solid var(--accent-ink);background:rgba(0,0,0,.4);font:inherit;font-weight:400;color:var(--text)}
 .nm:has(.rn){overflow:visible}
 [data-name]:has(.rn){display:block;flex:1}
@@ -292,7 +348,11 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
 .h-row .n span:first-child{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .h-row .n em{font-style:normal;font-size:12px;font-weight:400;color:var(--text-3);flex:none}
 .h-row .d{font-family:var(--mono);font-size:12px;color:var(--text-2);overflow-wrap:anywhere;line-height:1.5}
-.h-row .l{font-size:12px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.h-row .l{display:flex;align-items:center;gap:4px;height:24px;margin:0 -4px;padding:0 4px;border-radius:6px;font-size:12px;color:var(--text-3);max-width:calc(100% + 8px);
+  transition:background var(--t1) var(--ease),color var(--t1) var(--ease)}
+.h-row .l span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h-row .l svg{width:12px;height:12px;flex:none}
+.h-row .l:hover{background:var(--s2);color:var(--accent-ink)}
 
 .toast{position:fixed;left:50%;top:48px;z-index:60;transform:translate(-50%,-8px);opacity:0;background:#26262A;padding:8px 16px;border-radius:8px;font-size:13px;
   box-shadow:0 0 0 1px var(--line) inset,0 8px 24px rgba(0,0,0,.45);white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;
@@ -345,6 +405,7 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
     <div class="ver" id="mVer">Versão</div>
   </div>
 
+
   <main>
     <!-- ================= esquerda ================= -->
     <div class="left" id="left">
@@ -367,10 +428,17 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
 
         <div class="group lockable" style="margin-top:12px">
           <div class="row save-row">
-            <div class="save-t"><div class="save-k">Salvar em</div><div class="path" id="destPath">…</div></div>
+            <div class="save-t"><div class="save-k" id="destK">Salvar em</div><div class="path" id="destPath">…</div></div>
             <button class="rv" id="bOpenDest" title="Abrir essa pasta no Explorer"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h2.3l1.4 1.7h5.3A1.5 1.5 0 0 1 14 6.7v4.8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg></button>
             <button class="link-btn" id="bPick">Alterar</button>
           </div>
+          <div class="places" id="places"></div>
+        </div>
+
+        <div class="group hide" id="encBox">
+          <div class="row"><label title="Cada vídeo vai para o Mec Encoder assim que termina de baixar">Mandar os vídeos para o Mec Encoder</label><button class="switch" id="swEnc" aria-label="Mandar os vídeos para o Mec Encoder"></button></div>
+          <div class="row enc-on"><label>Quando chegar</label><select id="selEncMode"><option value="queue">Só pôr na fila</option><option value="auto">Converter na hora</option></select></div>
+          <div class="row enc-on"><label title="Cada vídeo pode ter a sua: escolha na linha do vídeo">Predefinição padrão</label><select id="selEnc"></select></div>
         </div>
 
         <button class="disc lockable" id="bAdv"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.500 1.500L7 5 3.500 8.500"/></svg>Opções avançadas</button>
@@ -385,8 +453,6 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
           <div class="group">
             <div class="row"><label>Manter a pasta raiz do link</label><button class="switch" id="swRoot" aria-label="Manter a pasta raiz do link"></button></div>
             <div class="row"><label>Abrir a pasta ao concluir</label><button class="switch" id="swOpen" aria-label="Abrir a pasta ao concluir"></button></div>
-            <div class="row hide" id="rowEnc"><label title="Os vídeos entram na fila do Mec Encoder e ficam parados até você mandar converter">Adicionar à fila do Mec Encoder ao concluir</label><button class="switch" id="swEnc" aria-label="Adicionar à fila do Mec Encoder ao concluir"></button></div>
-            <div class="row hide" id="rowEncPreset"><label>Predefinição do Mec Encoder</label><select id="selEnc"></select></div>
             <div class="row"><label>Downloads ao mesmo tempo</label>
               <div class="stepper"><button id="bLess">−</button><span id="nTransfers">4</span><button id="bMore">+</button></div></div>
           </div>
@@ -414,6 +480,7 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
         <div class="tree-head hide" id="treeHead">
           <button class="cb on" id="cbAll" title="Marcar ou desmarcar tudo"><svg class="ck" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.500 6.200l2.400 2.400 4.600-5"/></svg><svg class="ds" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h6"/></svg></button>
           <div class="t"><div class="n" id="treeName"></div><div class="s" id="treeSum"></div></div>
+          <button class="pill-btn hide" id="bNewDir" title="Cria uma pasta; depois arraste vídeos ou a própria pasta para onde quiser">Nova pasta</button>
           <button class="pill-btn hide" id="bClear" title="Tira da lista os arquivos já baixados. Nada é apagado do disco.">Limpar baixados</button>
           <div class="vseg" id="vSeg">
             <button data-v="details" title="Detalhes (árvore)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3.500h5M5 8h9M5 12.500h9M2 8h.01M2 12.500h.01"/></svg></button>
@@ -460,6 +527,9 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
     <div class="caption">Clique num item para carregar os links de novo com o mesmo destino. O que já foi baixado é pulado.</div>
   </div>
 </div>
+
+<div class="menu mvmenu" id="moveMenu"></div>
+<div class="menu ctxmenu" id="ctxMenu"></div>
 
 <!-- configurações -->
 <div class="sheet" id="shSettings">

@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const MAX_TENTATIVAS = 7;
+const PARADO_MS = 3 * 60 * 1000; // tempo sem receber nada até desistir da conexão e tentar o arquivo de novo
 const REPO_URL = 'https://github.com/hugomec7/MecDrive';
 
 const S = {
@@ -17,6 +18,7 @@ const S = {
   dirs: [], // { l, path } — para mostrar também as pastas vazias
   off: new Set(), // índices de arquivos desmarcados
   closed: new Set(), // pastas recolhidas
+  pick: new Set(), // vídeos escolhidos com Ctrl + clique para mover juntos
   dest: { custom: '' }, // pasta escolhida nesta sessão; vazia = a última usada (cfg.dest) ou Downloads\\MecDrive
   dirRen: new Map(), // caminho da pasta na árvore -> novo nome
   cwd: '', // pasta aberta no modo de navegar
@@ -234,10 +236,10 @@ async function readOne(p) {
   let files, dirs = [];
   if (link.kind === 'folder') {
     const r = await rc('operations/list', { fs: srcFs(link), remote: '', opt: { recurse: true, noModTime: true } });
-    dirs = r.list.filter((i) => i.IsDir).map((i) => i.Path);
-    files = r.list.filter((i) => !i.IsDir).map((i) => ({ src: i.Path, size: i.Size }));
+    dirs = r.list.filter((i) => i.IsDir).map((i) => ({ path: i.Path, id: i.ID || '' }));
+    files = r.list.filter((i) => !i.IsDir).map((i) => ({ src: i.Path, size: i.Size, id: i.ID || '' }));
   } else {
-    files = [{ src: link.name, size: meta.size != null ? Number(meta.size) : -1 }];
+    files = [{ src: link.name, size: meta.size != null ? Number(meta.size) : -1, id: link.id }];
   }
   files.sort((a, b) => natCmp(a.src, b.src));
   return { link, files, dirs };
@@ -262,7 +264,7 @@ async function addLinks(text) {
     try {
       const r = await readOne(fresh[n]);
       const l = S.links.push(r.link) - 1;
-      r.dirs.forEach((d) => S.dirs.push({ l, path: d }));
+      r.dirs.forEach((d) => S.dirs.push({ l, path: d.path, id: d.id }));
       r.files.forEach((f) => S.files.push({ l, ...f }));
       renderTree();
     } catch (e) {
@@ -291,14 +293,20 @@ function keepOnly(keepFile, keepLink = () => true) {
     if (keepLink(i) && S.files.some((f, k) => f.l === i && keepFile(f, k))) { map.set(i, links.length); links.push(l); }
   });
   const files = S.files.filter((f, k) => map.has(f.l) && keepFile(f, k));
-  S.dirs = S.dirs.filter((d) => map.has(d.l) && files.some((f) => f.l === d.l && f.src.startsWith(d.path + '/'))).map((d) => ({ ...d, l: map.get(d.l) }));
-  files.forEach((f) => { f.l = map.get(f.l); });
+  S.dirs = S.dirs.filter((d) => d.nova ? d.l === -1 || map.has(d.l) : map.has(d.l) && files.some((f) => f.l === d.l && f.src.startsWith(d.path + '/')))
+    .map((d) => ({ ...d, l: d.l === -1 ? -1 : map.get(d.l) }));
+  files.forEach((f) => {
+    f.l = map.get(f.l);
+    // o vídeo estava numa pasta de um link que saiu da lista: volta para o lugar dele
+    if (f.vl != null && f.vl !== -1) { if (map.has(f.vl)) f.vl = map.get(f.vl); else { delete f.vl; delete f.vdir; } }
+  });
   S.links = links;
   S.files = files;
   S.off = new Set(files.map((f, i) => (offKeys.has(f) ? i : -1)).filter((i) => i >= 0));
   S.closed = new Set();
+  S.pick = new Set();
   S.cwd = '';
-  S.dirRen = new Map([...S.dirRen].filter(([k]) => map.has(Number(k.split('/')[0]))).map(([k, v]) => { const i = k.split('/')[0]; return [map.get(Number(i)) + k.slice(i.length), v]; }));
+  S.dirRen = new Map([...S.dirRen].filter(([k]) => k.startsWith('N/') || map.has(Number(k.split('/')[0]))).map(([k, v]) => { const i = k.split('/')[0]; return i === 'N' ? [k, v] : [map.get(Number(i)) + k.slice(i.length), v]; }));
   if (S.links.length) renderTree();
   else showEmpty(EMPTY_T, EMPTY_P);
   refreshPreview();
@@ -320,7 +328,18 @@ function refreshClear() {
   $('bClear').classList.toggle('hide', isBusy() || !S.files.some(isDone));
 }
 
-const treePath = (f) => `${f.l}/${f.src}`;
+/* Pastas novas: cada arquivo pode ganhar outro lugar (f.vl = link onde fica, -1 = direto no destino; f.vdir = pasta
+   dentro dele, com os nomes originais). As pastas criadas no app ficam em S.dirs com nova: true. */
+const srcDir = (f) => { const c = f.src.lastIndexOf('/'); return c < 0 ? '' : f.src.slice(0, c); };
+const placeL = (f) => (f.vl != null ? f.vl : f.l);
+const placeDir = (f) => (f.vdir != null ? f.vdir : srcDir(f));
+const keyOf = (l) => (l === -1 ? 'N' : String(l));
+const treePath = (f) => { const d = placeDir(f); return `${keyOf(placeL(f))}/${d ? d + '/' : ''}${leafOf(f)}`; };
+/** "0/Pasta/Sub" -> { l: 0, dir: 'Pasta/Sub' }; "N/Nova" -> { l: -1, dir: 'Nova' } */
+function parseKey(key) {
+  const s = key.indexOf('/'), head = s < 0 ? key : key.slice(0, s);
+  return { l: head === 'N' ? -1 : Number(head), dir: s < 0 ? '' : key.slice(s + 1) };
+}
 const extOf = (n) => { const d = n.lastIndexOf('.'); return d > 0 ? n.slice(d) : ''; };
 const stemOf = (n) => { const d = n.lastIndexOf('.'); return d > 0 ? n.slice(0, d) : n; };
 const leafOf = (f) => f.src.slice(f.src.lastIndexOf('/') + 1);
@@ -333,27 +352,34 @@ function buildTree() {
   const root = mk('', '');
   const linkNodes = S.links.map((l, i) => {
     if (l.kind !== 'folder') return null;
-    const n = mk(l.name, String(i), { link: i });
+    const n = mk(l.name, String(i), { link: i, did: l.id });
     root.kids.set('L' + i, n);
     return n;
   });
+  // l = -1: pastas criadas direto no destino, fora de qualquer link
   const dirNode = (l, path) => {
-    let n = linkNodes[l];
+    let n = l === -1 ? root : linkNodes[l];
     if (!path) return n;
-    let acc = String(l);
+    let acc = keyOf(l);
     for (const part of path.split('/')) {
       acc += '/' + part;
-      if (!n.kids.has(part)) n.kids.set(part, mk(part, acc));
-      n = n.kids.get(part);
+      const key = (n === root ? 'N:' : '') + part;
+      if (!n.kids.has(key)) n.kids.set(key, mk(part, acc));
+      n = n.kids.get(key);
     }
     return n;
   };
-  S.dirs.forEach((d) => dirNode(d.l, d.path));
+  S.dirs.forEach((d) => {
+    if (d.l !== -1 && !linkNodes[d.l]) return;
+    const n = dirNode(d.l, d.path);
+    if (d.id) n.did = d.id;
+    if (d.nova) n.nova = true;
+  });
   S.files.forEach((f, i) => {
-    const cut = f.src.lastIndexOf('/');
-    const node = { name: fileName(f), orig: leafOf(f), dir: false, idx: i, size: f.size };
-    if (S.links[f.l].kind !== 'folder') root.kids.set('F' + i, { ...node, link: f.l });
-    else dirNode(f.l, cut < 0 ? '' : f.src.slice(0, cut)).kids.set('\u0000' + f.src, node);
+    const pl = placeL(f), dir = placeDir(f), home = f.vl == null && f.vdir == null;
+    const node = { name: fileName(f), orig: leafOf(f), dir: false, idx: i, size: f.size, fid: f.id || (S.links[f.l].kind !== 'folder' ? S.links[f.l].id : '') };
+    if (!dir && (pl === -1 || S.links[pl].kind !== 'folder')) root.kids.set('F' + i, home ? { ...node, link: f.l } : node);
+    else dirNode(pl, dir).kids.set('\u0000' + i, node);
   });
   const fill = (n) => {
     n.size = 0; n.files = [];
@@ -375,6 +401,18 @@ const CHEV = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-
 const ICO_X = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2l6 6M8 2L2 8"/></svg>';
 const ICO_OPEN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h2.3l1.4 1.7h5.3A1.5 1.5 0 0 1 14 6.7v4.8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>';
 const ICO_EDIT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.2l2.300 2.300M3 13l.6-2.900 7.400-7.400a1.200 1.200 0 0 1 1.700 0l.6.6a1.200 1.200 0 0 1 0 1.700L5.900 12.400z"/></svg>';
+const ICO_WEB = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5"/><path d="M12 9.5v2.500a1.500 1.500 0 0 1-1.500 1.500h-6A1.500 1.500 0 0 1 3 12V6a1.500 1.500 0 0 1 1.500-1.500H7"/></svg>';
+const ICO_COPY = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg>';
+/** Endereço do item no Drive; igual ao que o open_drive (main.rs) monta. */
+function driveUrl(l) {
+  const u = l.kind === 'folder' ? `https://drive.google.com/drive/folders/${l.id}` : l.kind === 'file' ? `https://drive.google.com/file/d/${l.id}/view` : `https://drive.google.com/open?id=${l.id}`;
+  return l.rk ? u + (u.includes('?') ? '&' : '?') + 'resourcekey=' + l.rk : u;
+}
+const copyText = (text) => invoke('copy_text', { text });
+/** Abre no navegador o link do Drive (pasta ou arquivo). */
+function openDrive(l) {
+  invoke('open_drive', { id: l.id, kind: l.kind || '', rk: l.rk || null }).catch((e) => toast(String(e)));
+}
 const isVideo = (n) => /\.(mov|mp4|mxf|avi|mkv|m4v|braw|r3d|mts|webm)$/i.test(n);
 const fileIco = (n) => (isVideo(n) ? ICO_FILE : ICO_DOC);
 
@@ -405,29 +443,41 @@ function renderTree() {
   const view = S.cfg.view || 'details';
   const canRen = S.phase === 'idle' || S.phase === 'error';
   const ren = (ok) => (ok && canRen ? 'data-name data-ren title="Clique para renomear"' : 'data-name');
-  const rmBtn = (l) => (l != null ? `<button class="hb lx" data-rm="${l}" title="Tirar este link da lista">${ICO_X}</button>` : '');
+  // abrir no Drive e copiar o link em toda linha; tirar da lista só na linha do link. Lugar vazio mantém os tamanhos alinhados.
+  const driveBtns = (k) => {
+    const id = k.dir ? k.did : k.fid;
+    if (!id) return '<span class="hb"></span><span class="hb"></span>';
+    const d = `data-id="${esc(id)}" data-kind="${k.dir ? 'folder' : 'file'}" data-rk="${k.link != null ? esc(S.links[k.link].rk || '') : ''}"`;
+    return `<button class="hb web" data-web ${d} title="Abrir no Google Drive">${ICO_WEB}</button><button class="hb cp" data-copy ${d} title="Copiar o link">${ICO_COPY}</button>`;
+  };
+  // mover (vídeo) ou nova pasta aqui (pasta); só antes de baixar
+  const orgBtn = (k) => (!canRen ? '<span class="hb"></span>'
+    : k.dir ? `<button class="hb mv" data-newin title="Nova pasta aqui dentro">${ICO_NEWDIR}</button>`
+    : isDone(S.files[k.idx]) ? '<span class="hb"></span>' : `<button class="hb mv" data-move title="Mover para outra pasta (Ctrl + clique escolhe vários)">${ICO_MOVE}</button>`);
+  const rmBtn = (k) => orgBtn(k) + driveBtns(k) + (k.link != null ? `<button class="hb lx" data-rm="${k.link}" title="Tirar este link da lista">${ICO_X}</button>`
+    : k.nova && canRen ? `<button class="hb lx" data-rmdir title="Desfazer esta pasta (os vídeos voltam para o lugar deles)">${ICO_X}</button>` : '<span class="hb"></span>');
   const tip = (k) => esc(k.name === k.orig ? k.name : `${k.name}  (no Drive: ${k.orig})`);
-  const fileRow = (k, pad, sub) => `<div class="trow ${S.off.has(k.idx) ? 'off' : ''}" ${pad} data-file="${k.idx}">
+  const fileRow = (k, pad, sub) => `<div class="trow ${S.off.has(k.idx) ? 'off' : ''} ${S.pick.has(k.idx) ? 'picked' : ''}" ${pad} data-file="${k.idx}"${canRen && !isDone(S.files[k.idx]) ? ' data-drag="1"' : ''}>
       <span class="chev none"></span>
       <button class="cb ${S.off.has(k.idx) ? '' : 'on'}" data-chk>${CB}</button>${fileIco(k.name)}
       <span class="nm"><span ${ren(!isDone(S.files[k.idx]))}>${esc(k.name)}</span>${sub ? `<span class="pth">${esc(sub)}</span>` : ''}</span>
-      <span class="stt" data-stt></span>
-      <span class="sz">${fmtSize(k.size)}</span>${rmBtn(k.link)}</div>`;
+      <span class="stt" data-stt></span>${presetSel(k)}
+      <span class="sz">${fmtSize(k.size)}</span>${rmBtn(k)}</div>`;
   const dirRow = (k, pad, label, only) => {
     const open = !S.closed.has(k.path);
     const st = checkState(k.files);
-    return `<div class="trow dir ${k.link != null ? 'link' : ''} ${st ? '' : 'off'}" ${pad} data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" ${only ? 'data-only="1"' : ''}>
+    return `<div class="trow dir ${k.link != null ? 'link' : ''} ${st || !k.files.length ? '' : 'off'}" ${pad} data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" ${only ? 'data-only="1"' : ''}${k.nova ? ' data-nova="1"' : ''}${k.nova && canRen && !only ? ' data-drag="1"' : ''}>
       <button class="chev ${open ? 'open' : ''} ${k.kids.size || only ? '' : 'none'}" data-tog>${CHEV}</button>
       <button class="cb ${st}" data-chk>${CB}</button>${k.link != null ? ICO_LINK : ICO_DIR}
-      <span class="nm"><span ${ren(true)}>${esc(label)}</span></span>
+      <span class="nm"><span ${ren(true)}>${esc(label)}</span>${k.nova ? '<span class="nv">nova</span>' : ''}</span>
       ${k.files.some((i) => isDone(S.files[i]) && S.files[i].path) ? `<span class="stt"><button class="rv" data-revealdir title="Abrir esta pasta">${ICO_OPEN}</button></span>` : ''}
-      <span class="sz">${k.files.length ? fmtSize(only ? only.size : k.size) : 'vazia'}</span>${rmBtn(k.link)}</div>`;
+      ${presetSel(only ? { ...k, files: k.files } : k)}<span class="sz">${k.files.length ? fmtSize(only ? only.size : k.size) : 'vazia'}</span>${rmBtn(k)}</div>`;
   };
   const fileTile = (k) => `<div class="tile ${S.off.has(k.idx) ? 'off' : ''}" data-file="${k.idx}" title="${tip(k)}">
-    <div class="th">${fileIco(k.name)}<button class="cb ${S.off.has(k.idx) ? '' : 'on'}" data-chk>${CB}</button></div>
+    <div class="th">${fileIco(k.name)}<button class="cb ${S.off.has(k.idx) ? '' : 'on'}" data-chk>${CB}</button><span class="tha">${driveBtns(k)}</span></div>
     <div class="tn"><span ${ren(!isDone(S.files[k.idx]))}>${esc(k.name)}</span></div><div class="ts">${fmtSize(k.size)}</div><span class="stt" data-stt></span></div>`;
-  const dirTile = (k) => `<div class="tile ${checkState(k.files) ? '' : 'off'}" data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" data-enter="1" title="${tip(k)}">
-    <div class="th">${k.link != null ? ICO_LINK : ICO_DIR}<button class="cb ${checkState(k.files)}" data-chk>${CB}</button></div>
+  const dirTile = (k) => `<div class="tile ${checkState(k.files) ? '' : 'off'}" data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" data-enter="1" title="${tip(k)}"${k.nova ? ' data-nova="1"' : ''}${k.nova && canRen ? ' data-drag="1"' : ''}>
+    <div class="th">${k.link != null ? ICO_LINK : ICO_DIR}<button class="cb ${checkState(k.files)}" data-chk>${CB}</button><span class="tha">${driveBtns(k)}</span></div>
     <div class="tn"><span ${ren(true)}>${esc(k.name)}</span></div><div class="ts">${k.files.length ? `${plural(k.files.length, 'arquivo', 'arquivos')} · ${fmtSize(k.size)}` : 'vazia'}</div></div>`;
   const byName = (a, b) => natCmp(a.name, b.name);
   const sorted = (n) => [...n.kids.values()].sort((a, b) => (a.link != null || b.link != null ? 0 : a.dir === b.dir ? byName(a, b) : a.dir ? -1 : 1));
@@ -488,7 +538,9 @@ function renderTree() {
   el.classList.remove('hide');
   el.scrollTop = scroll;
   $('treeName').textContent = S.links.length === 1 ? dirName('0', S.links[0].name) : `${S.links.length} links`;
+  $('bNewDir').classList.toggle('hide', !canRen);
   refreshSummary();
+  saveSession();
 }
 function refreshSummary() {
   const sel = S.files.filter((_, i) => !S.off.has(i));
@@ -510,28 +562,33 @@ function refreshGo() {
 
 const ST_TXT = { queued: 'na fila', conflict: 'tamanho diferente, não tocado', retry: 'tentando de novo…' };
 const CHECK = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2l2.4 2.4 4.6-5"/></svg>';
+const ICO_RESTART = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.8"/><path d="M2.5 2.300v2.400h2.400"/></svg>';
+const RESTART_BTN = `<button class="rv rs" data-restart title="Recomeçar este vídeo do zero">${ICO_RESTART}</button>`;
+/** O botão de recomeçar aparece em quem está baixando, esperando nova tentativa ou com erro. */
+const canRestart = (f) => !!S.job && (isBusy() ? ['active', 'retry', 'error'].includes(f.st) : S.phase === 'error' && f.st === 'error');
 function paintRow(i) {
   const el = rowEls.get(i);
   if (!el) return;
   const f = S.files[i];
   const st = f.st || '';
-  if (el.dataset.st === st && st !== 'active') return;
-  el.dataset.st = st;
+  const key = st + (canRestart(f) ? '+r' : '');
+  if (el.dataset.st === key && st !== 'active') return;
+  el.dataset.st = key;
   el.className = 'stt ' + st;
   el.title = '';
   if (st === 'active') {
     const p = f.size > 0 ? Math.min(1, (f.bytes || 0) / f.size) : 0;
     let bar = el.querySelector('.mb');
-    if (!bar) { el.innerHTML = '<span data-t></span><span class="mb"><i></i></span>'; bar = el.querySelector('.mb'); }
+    if (!bar) { el.innerHTML = '<span data-t></span><span class="mb"><i></i></span>' + RESTART_BTN; bar = el.querySelector('.mb'); }
     bar.firstChild.style.setProperty('--p', p.toFixed(4));
     el.querySelector('[data-t]').textContent = `${Math.floor(p * 100)}%${f.speed ? ' · ' + fmtSize(f.speed) + '/s' : ''}`;
   } else if (isDone(f)) {
     el.innerHTML = `${CHECK}<span>${st === 'done' ? 'baixado' : 'já estava na pasta'}</span><button class="rv" data-reveal title="Mostrar o arquivo na pasta">${ICO_OPEN}</button>`;
   } else if (st === 'error') {
-    el.textContent = 'erro';
+    el.innerHTML = '<span>erro</span>' + (canRestart(f) ? RESTART_BTN : '');
     el.title = f.err || '';
   } else {
-    el.textContent = ST_TXT[st] || '';
+    el.innerHTML = esc(ST_TXT[st] || '') + (canRestart(f) ? RESTART_BTN : '');
   }
 }
 
@@ -555,7 +612,9 @@ function startRename(row) {
     closed = true;
     const v = cleanSeg(input.value.trim());
     if (save && input.value.trim()) {
-      if (isDir) {
+      if (isDir && row.dataset.nova) {
+        renameNewDir(row.dataset.dir, v);
+      } else if (isDir) {
         const path = row.dataset.dir;
         v === row.dataset.orig ? S.dirRen.delete(path) : S.dirRen.set(path, v);
         if (!path.includes('/') && S.dirRen.has(path) && !S.opts.keepRoot) {
@@ -579,10 +638,37 @@ function startRename(row) {
   input.addEventListener('blur', () => finish(true));
 }
 
+$('tree').addEventListener('change', (e) => {
+  const sel = e.target.closest('.psel');
+  if (!sel || sel.value === '*') return;
+  const row = sel.closest('[data-file],[data-dir]');
+  const v = sel.value || undefined;
+  if (sel.hasAttribute('data-preset')) S.files[Number(row.dataset.file)].preset = v;
+  else {
+    // na grade o cabeçalho vale só para os arquivos daquela pasta; na árvore, para a pasta inteira
+    const path = row.dataset.dir;
+    const inDir = (f) => { const tp = treePath(f); return row.dataset.only ? tp.slice(0, tp.lastIndexOf('/')) === path : tp.startsWith(path + '/'); };
+    S.files.forEach((f) => { if (inDir(f) && isVideo(leafOf(f)) && !f.sent) f.preset = v; });
+  }
+  renderTree();
+});
 $('tree').addEventListener('click', (e) => {
+  if (skipClick) return;
+  if (e.target.closest('.psel')) return;
   if (e.target.closest('.rn')) return;
   const crumb = e.target.closest('[data-cwd]');
   if (crumb) { S.cwd = crumb.dataset.cwd; return swapTree(); }
+  if (e.target.closest('[data-restart]')) {
+    const r = e.target.closest('[data-file]');
+    if (r) restartFile(Number(r.dataset.file));
+    return;
+  }
+  const web = e.target.closest('[data-web],[data-copy]');
+  if (web) {
+    const l = { id: web.dataset.id, kind: web.dataset.kind, rk: web.dataset.rk };
+    if (web.hasAttribute('data-web')) return openDrive(l);
+    return copyText(driveUrl(l)).then(() => toast('Link copiado'), () => toast('Não consegui copiar o link'));
+  }
   const rm = e.target.closest('[data-rm]');
   if (rm) {
     if (!canEdit()) return;
@@ -592,6 +678,18 @@ $('tree').addEventListener('click', (e) => {
   }
   const row = e.target.closest('[data-file],[data-dir]');
   if (!row) return;
+  if (canEdit()) {
+    const mv = e.target.closest('[data-move]');
+    if (mv) { e.stopPropagation(); return openMoveMenu(mv, pickFor(Number(row.dataset.file))); }
+    if (e.target.closest('[data-newin]')) return newFolder(row.dataset.dir, [...S.pick]);
+    if (e.target.closest('[data-rmdir]')) return removeNewDir(row.dataset.dir);
+    // Ctrl + clique: escolhe vários vídeos para mover de uma vez
+    if ((e.ctrlKey || e.metaKey) && row.dataset.file != null && !e.target.closest('[data-chk]')) {
+      const i = Number(row.dataset.file);
+      if (!isDone(S.files[i])) { S.pick.has(i) ? S.pick.delete(i) : S.pick.add(i); renderTree(); }
+      return;
+    }
+  }
   if (e.target.closest('[data-ren]')) return startRename(row);
   if (e.target.closest('[data-reveal]')) {
     const f = S.files[Number(row.dataset.file)];
@@ -638,6 +736,246 @@ $('cbAll').onclick = () => {
   renderTree();
 };
 
+/* ---------------- pastas novas e mover vídeos (só muda o lugar no disco) ---------------- */
+const ICO_MOVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h2.3l1.4 1.700h5.300A1.500 1.500 0 0 1 14 6.700v4.800a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 2 11.500z"/><path d="M6 9.200h4.500M8.800 7.500l1.700 1.700-1.700 1.700"/></svg>';
+const ICO_NEWDIR = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h2.3l1.4 1.700h5.300A1.500 1.500 0 0 1 14 6.700v4.800a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 2 11.500z"/><path d="M8 7v4.400M5.800 9.200h4.400"/></svg>';
+const pickFor = (i) => (S.pick.has(i) ? [...S.pick] : [i]);
+/** Todas as pastas da árvore (do Drive e novas), na ordem em que aparecem, para escolher o destino. */
+function folderList() {
+  const out = [], root = buildTree();
+  const hasFolderLink = S.links.some((l) => l.kind === 'folder');
+  // "direto no destino" só faz diferença se não há pasta de link ou se a pasta do link é mantida
+  if (!hasFolderLink || S.opts.keepRoot) out.push({ key: 'N', name: 'Direto na pasta de destino', depth: 0 });
+  const walk = (n, depth) => [...n.kids.values()].filter((k) => k.dir).sort((a, b) => (a.link != null || b.link != null ? 0 : natCmp(a.name, b.name)))
+    .forEach((k) => { out.push({ key: k.path, name: k.name, depth, nova: k.nova }); walk(k, depth + 1); });
+  walk(root, 0);
+  return out;
+}
+/** Muda o lugar dos vídeos; voltar para a pasta original apaga a mudança. */
+function moveTo(idxs, key) {
+  const { l, dir } = parseKey(key);
+  idxs.forEach((i) => {
+    const f = S.files[i];
+    if (!f || isDone(f)) return;
+    const home = (l === f.l && dir === srcDir(f)) || (l === -1 && !dir && S.links[f.l].kind !== 'folder');
+    if (home) { delete f.vl; delete f.vdir; } else { f.vl = l; f.vdir = dir; }
+  });
+  S.pick = new Set();
+  S.closed.delete(key);
+  renderTree();
+  refreshPreview();
+}
+/** Desfaz uma pasta nova (e as novas de dentro): os vídeos voltam para o lugar de origem. */
+function removeNewDir(key) {
+  const { l, dir } = parseKey(key), under = (p) => p === dir || p.startsWith(dir + '/');
+  S.dirs = S.dirs.filter((d) => !(d.nova && d.l === l && under(d.path)));
+  S.files.forEach((f) => { if (f.vdir != null && placeL(f) === l && under(placeDir(f))) { delete f.vl; delete f.vdir; } });
+  S.dirRen = new Map([...S.dirRen].filter(([k]) => !(k === key || k.startsWith(key + '/'))));
+  renderTree();
+  refreshPreview();
+}
+function openMoveMenu(anchor, idxs, at) {
+  const m = $('moveMenu'), cur = new Set(idxs.map((i) => { const f = S.files[i], d = placeDir(f); return keyOf(placeL(f)) + (d ? '/' + d : ''); }));
+  m.innerHTML = `<div class="mk">${idxs.length > 1 ? `Mover ${idxs.length} vídeos para` : 'Mover para'}</div>`
+    + folderList().map((x) => `<button data-to="${esc(x.key)}" class="${cur.size === 1 && cur.has(x.key) ? 'cur' : ''}" style="padding-left:${8 + x.depth * 16}px">${x.key === 'N' ? ICO_OPEN : ICO_DIR.replace('class="fic dir"', '')}<span>${esc(x.name)}</span></button>`).join('')
+    + `<hr><button data-to="*">${ICO_NEWDIR}<span>Nova pasta…</span></button>`;
+  m.onclick = (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('[data-to]');
+    if (!b) return;
+    m.classList.remove('open');
+    if (b.dataset.to === '*') return newFolder(keyOfFile(S.files[idxs[0]]), idxs);
+    moveTo(idxs, b.dataset.to);
+  };
+  if (at) return placeMenu(m, at.x, at.y);
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.right - 280, window.innerWidth - 288)) + 'px';
+  m.style.top = '0px';
+  m.classList.add('open');
+  const h = m.offsetHeight;
+  m.style.top = (r.bottom + 4 + h > window.innerHeight - 8 ? Math.max(8, r.top - 4 - h) : r.bottom + 4) + 'px';
+}
+/** Abre um menu no ponto do mouse, sem sair da janela. */
+function placeMenu(m, x, y) {
+  m.style.left = '0px'; m.style.top = '0px';
+  m.classList.add('open');
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
+  m.style.top = Math.max(8, y + h > window.innerHeight - 8 ? y - h : y) + 'px';
+}
+/* botão direito na lista: criar pasta, mover, renomear, abrir e copiar o link */
+$('tree').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  $('moveMenu').classList.remove('open');
+  const row = e.target.closest('[data-file],[data-dir]');
+  const ed = canEdit() && S.links.length;
+  const items = [];
+  let idxs = [];
+  if (row && row.dataset.file != null) {
+    const i = Number(row.dataset.file), f = S.files[i];
+    idxs = S.pick.has(i) ? [...S.pick] : [i];
+    // botão direito fora da seleção vale só para este vídeo (sem redesenhar: a linha precisa continuar na tela)
+    if (!S.pick.has(i) && S.pick.size) { S.pick = new Set(); document.querySelectorAll('#tree .picked').forEach((x) => x.classList.remove('picked')); }
+    const n = idxs.length > 1 ? `com ${idxs.length} vídeos` : 'com este vídeo';
+    if (ed && !isDone(f)) items.push(['newwith', ICO_NEWDIR, `Nova pasta ${n}`], ['move', ICO_MOVE, idxs.length > 1 ? `Mover ${idxs.length} vídeos para…` : 'Mover para…']);
+    if (ed && !isDone(f) && idxs.length === 1) items.push(['ren', ICO_EDIT, 'Renomear']);
+    if (isDone(f) && f.path) items.push(['reveal', ICO_OPEN, 'Mostrar na pasta']);
+  } else if (row) {
+    if (ed) items.push(['newin', ICO_NEWDIR, 'Nova pasta aqui dentro']);
+    if (ed && !row.dataset.only) items.push(['ren', ICO_EDIT, 'Renomear']);
+    if (ed && row.querySelector('[data-rmdir]')) items.push(['rmdir', ICO_X, 'Desfazer esta pasta']);
+  } else if (ed) {
+    items.push(['new', ICO_NEWDIR, 'Nova pasta']);
+  }
+  const web = row && row.querySelector('[data-web]');
+  if (web) items.push(['-'], ['web', ICO_WEB, 'Abrir no Google Drive'], ['copy', ICO_COPY, 'Copiar o link']);
+  if (!items.length) return;
+  const m = $('ctxMenu');
+  m.innerHTML = items.map(([k, ico, txt]) => (k === '-' ? (items[0][0] === '-' ? '' : '<hr>') : `<button data-c="${k}">${ico}<span>${esc(txt)}</span></button>`)).join('');
+  m.onclick = (ev) => {
+    ev.stopPropagation();
+    const b = ev.target.closest('[data-c]');
+    if (!b) return;
+    m.classList.remove('open');
+    const c = b.dataset.c;
+    if (c === 'new') return newFolder(defaultKey(), [...S.pick]);
+    if (c === 'newwith') return newFolder(keyOfFile(S.files[idxs[0]]), idxs);
+    if (c === 'move') return openMoveMenu(null, idxs, { x: e.clientX, y: e.clientY });
+    if (c === 'newin') return newFolder(row.dataset.dir, [...S.pick]);
+    if (c === 'rmdir') return removeNewDir(row.dataset.dir);
+    if (c === 'ren') return startRename(row);
+    if (c === 'reveal') return invoke('reveal', { path: S.files[idxs[0]].path }).catch((err) => toast(String(err)));
+    if (c === 'web' || c === 'copy') { const l = { id: web.dataset.id, kind: web.dataset.kind, rk: web.dataset.rk }; return c === 'web' ? openDrive(l) : copyText(driveUrl(l)).then(() => toast('Link copiado'), () => toast('Não consegui copiar o link')); }
+  };
+  placeMenu(m, e.clientX, e.clientY);
+});
+document.addEventListener('click', (e) => { if (e.button === 0 && !e.target.closest('#ctxMenu')) $('ctxMenu').classList.remove('open'); });
+document.addEventListener('mousedown', (e) => { if (e.button === 0 && !e.target.closest('#ctxMenu')) $('ctxMenu').classList.remove('open'); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('ctxMenu').classList.remove('open'); });
+/* Nova pasta como no Windows: aparece na hora com o nome "Nova pasta" pronto para trocar; depois é só arrastar. */
+/** Onde nasce a pasta quando não há outro lugar: dentro do único link de pasta, ou direto no destino. */
+const defaultKey = () => (S.links.length === 1 && S.links[0].kind === 'folder' ? '0' : 'N');
+const keyOfFile = (f) => { const d = placeDir(f); return keyOf(placeL(f)) + (d ? '/' + d : ''); };
+/** Nome que ainda não existe nesse lugar: "Nova pasta", "Nova pasta (2)"… */
+function freeName(l, parent, base) {
+  const taken = (n) => S.dirs.some((d) => d.l === l && d.path === (parent ? parent + '/' + n : n));
+  let n = base, k = 1;
+  while (taken(n)) n = `${base} (${++k})`;
+  return n;
+}
+/** Abre as pastas de cima para a nova aparecer na lista. */
+function openPath(key) {
+  const parts = key.split('/');
+  for (let i = 1; i < parts.length; i++) S.closed.delete(parts.slice(0, i).join('/'));
+}
+/** Cria a pasta nova em "inKey" (com os vídeos idxs dentro) e já deixa o nome em edição. */
+function newFolder(inKey = defaultKey(), idxs = []) {
+  if (!canEdit() || !S.links.length) return;
+  const { l, dir } = parseKey(inKey);
+  const name = freeName(l, dir, 'Nova pasta');
+  const path = dir ? dir + '/' + name : name;
+  S.dirs.push({ l, path, nova: true });
+  const key = keyOf(l) + '/' + path;
+  openPath(key);
+  if (S.cfg.view === 'browse') S.cwd = inKey === 'N' ? '' : inKey;
+  moveTo(idxs, key); // redesenha a lista
+  const row = document.querySelector(`#tree [data-dir="${CSS.escape(key)}"]`);
+  if (row) { row.scrollIntoView({ block: 'nearest' }); startRename(row); }
+}
+/** Leva uma pasta nova (com tudo dentro) de um lugar para outro, ou troca o nome dela. */
+function reprefix(fromKey, toKey) {
+  const a = parseKey(fromKey), b = parseKey(toKey);
+  const under = (p) => p === a.dir || p.startsWith(a.dir + '/');
+  const swap = (p) => b.dir + p.slice(a.dir.length);
+  S.dirs.forEach((d) => { if (d.nova && d.l === a.l && under(d.path)) { d.l = b.l; d.path = swap(d.path); } });
+  S.files.forEach((f) => {
+    if (f.vdir == null || placeL(f) !== a.l || !under(placeDir(f))) return;
+    f.vl = b.l; f.vdir = swap(placeDir(f));
+    if (f.vl === f.l && f.vdir === srcDir(f)) { delete f.vl; delete f.vdir; }
+  });
+  const rekey = (k) => (k === fromKey || k.startsWith(fromKey + '/') ? toKey + k.slice(fromKey.length) : k);
+  S.dirRen = new Map([...S.dirRen].map(([k, v]) => [rekey(k), v]));
+  S.closed = new Set([...S.closed].map(rekey));
+}
+function renameNewDir(key, name) {
+  const { l, dir } = parseKey(key);
+  const cut = dir.lastIndexOf('/'), parent = cut < 0 ? '' : dir.slice(0, cut);
+  if ((cut < 0 ? dir : dir.slice(cut + 1)) === name) return;
+  const n = freeName(l, parent, name);
+  reprefix(key, keyOf(l) + '/' + (parent ? parent + '/' + n : n));
+}
+function moveNewDir(fromKey, toKey) {
+  if (toKey === fromKey || toKey.startsWith(fromKey + '/')) return; // não cabe dentro dela mesma
+  const a = parseKey(fromKey), b = parseKey(toKey);
+  const name = a.dir.slice(a.dir.lastIndexOf('/') + 1);
+  const parent = a.dir.includes('/') ? a.dir.slice(0, a.dir.lastIndexOf('/')) : '';
+  if (a.l === b.l && parent === b.dir) return; // já está aí
+  const n = freeName(b.l, b.dir, name);
+  const to = keyOf(b.l) + '/' + (b.dir ? b.dir + '/' + n : n);
+  reprefix(fromKey, to);
+  openPath(to);
+  renderTree();
+  refreshPreview();
+}
+$('bNewDir').onclick = () => newFolder(defaultKey(), [...S.pick]);
+document.addEventListener('click', (e) => { if (!e.target.closest('#moveMenu')) $('moveMenu').classList.remove('open'); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  $('moveMenu').classList.remove('open');
+  if (S.pick.size && !document.body.classList.contains('sheet-on')) { S.pick = new Set(); renderTree(); }
+});
+// arrastar vídeos para cima de uma pasta
+// arrastar com o mouse (apertar, mover, soltar): vídeos e pastas novas; soltar numa pasta ou no espaço vazio da lista
+let drag = null, skipClick = false;
+const clearDrop = () => { $('tree').classList.remove('drop'); document.querySelectorAll('#tree .drop').forEach((x) => x.classList.remove('drop')); };
+$('tree').addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !canEdit()) return;
+  const r = e.target.closest('[data-drag]');
+  if (!r || e.target.closest('button,input,select,.rn')) return;
+  drag = { r, x: e.clientX, y: e.clientY, on: false };
+});
+function dropTarget(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el || !el.closest('#tree')) return null;
+  const d = el.closest('[data-dir]');
+  if (d && drag.dir && (d.dataset.dir === drag.dir || d.dataset.dir.startsWith(drag.dir + '/'))) return null; // não cabe dentro dela mesma
+  return d || $('tree');
+}
+document.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  if (!drag.on) {
+    if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) < 6) return;
+    drag.on = true;
+    if (drag.r.dataset.file != null) drag.idx = pickFor(Number(drag.r.dataset.file)); else drag.dir = drag.r.dataset.dir;
+    const g = (drag.ghost = document.createElement('div'));
+    g.className = 'dghost';
+    g.textContent = drag.idx ? (drag.idx.length > 1 ? `${drag.idx.length} vídeos` : fileName(S.files[drag.idx[0]])) : drag.r.dataset.cur;
+    document.body.appendChild(g);
+    document.body.classList.add('dragging');
+  }
+  drag.ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 8}px)`;
+  clearDrop();
+  const t = dropTarget(e.clientX, e.clientY);
+  if (t) t.classList.add('drop');
+});
+document.addEventListener('mouseup', (e) => {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (!d.on) return;
+  d.ghost.remove();
+  document.body.classList.remove('dragging');
+  clearDrop();
+  skipClick = true; // o clique que vem junto com o soltar não marca nem desmarca nada
+  setTimeout(() => (skipClick = false), 0);
+  drag = d;
+  const t = dropTarget(e.clientX, e.clientY);
+  drag = null;
+  if (!t) return;
+  const to = t.dataset && t.dataset.dir != null ? t.dataset.dir : defaultKey();
+  if (d.dir) moveNewDir(d.dir, to); else moveTo(d.idx, to);
+});
+
 /* ---------------- visualização: modos e zoom suave ---------------- */
 const ZMIN = 0.7, ZMAX = 2.2;
 let zCur = 1, zRaf = 0, zSave;
@@ -679,10 +1017,107 @@ function finalBase() {
 }
 const wb = (p) => esc(p).replace(/\\/g, '\\<wbr>');
 function renderDest() {
+  const pl = placeOf(destRoot());
+  $('destK').innerHTML = 'Salvar em' + (pl ? `<em>${esc(pl.name)}</em>` : '');
+  renderPlaces();
   $('destPath').innerHTML = wb(destRoot()) + (S.opts.sub ? `\\<wbr><b>${esc(S.opts.sub)}</b>` : '');
   refreshGo();
   refreshFree();
+  saveSession();
 }
+/* ---------------- locais de salvamento (salvos com nome e recentes) ---------------- */
+const samePath = (a, b) => !!a && !!b && a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
+const placeOf = (p) => (S.cfg.places || []).find((x) => samePath(x.path, p));
+const leafName = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+/** Guarda a pasta entre as recentes (as 6 últimas). */
+function pushRecent(p) {
+  if (!p) return;
+  S.cfg.recent = [p, ...(S.cfg.recent || []).filter((x) => !samePath(x, p))].slice(0, 6);
+  saveCfg();
+}
+/** Troca o destino; a pasta escolhida vira a padrão das próximas vezes. */
+function useDest(p) {
+  S.dest.custom = S.cfg.dest = p.replace(/[\\/]+$/, '');
+  pushRecent(S.cfg.dest);
+  renderDest();
+}
+const ICO_PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>';
+let placeEdit = null; // { kind: 'new' | 'ren', path }
+function renderPlaces() {
+  const el = $('places'), cur = destRoot(), saved = S.cfg.places || [];
+  const recent = (S.cfg.recent || []).filter((p) => !placeOf(p)).slice(0, 4);
+  // nome curto da pasta recente; se dois terminarem igual, mostra também a pasta de cima
+  const tail = (p, n) => p.replace(/[\\/]+$/, '').split(/[\\/]/).slice(-n).join('\\');
+  const short = (p) => (recent.filter((q) => samePath(tail(q, 1), tail(p, 1))).length > 1 ? tail(p, 2) : tail(p, 1));
+  let h = '<div class="chips">';
+  h += saved.map((x, i) => `<button class="chip${samePath(x.path, cur) ? ' cur' : ''}" data-p="${esc(x.path)}" data-i="${i}" title="${esc(x.path)}\nClique duplo para renomear"><b>${esc(x.name)}</b><span class="cx" data-pa="del" data-i="${i}" title="Tirar dos salvos">${ICO_X}</span></button>`).join('');
+  h += `<button class="chip add" data-pa="new" title="${placeOf(cur) ? 'Escolher uma pasta e salvar com um nome' : 'Salvar a pasta atual com um nome'}">${ICO_PLUS}Salvar local</button></div>`;
+  if (placeEdit) {
+    h += `<div class="pe"><input id="placeName" value="${esc(placeEdit.kind === 'ren' ? placeOf(placeEdit.path).name : leafName(placeEdit.path))}" placeholder="Nome do local" maxlength="40" spellcheck="false" title="${esc(placeEdit.path)}">
+      <button class="mini" data-pa="ok">Salvar</button><button class="mini" data-pa="no">Cancelar</button></div>`;
+  }
+  if (recent.length) {
+    h += '<div class="chips"><span class="ck">Recentes</span>' + recent.map((p) => `<button class="chip rec${samePath(p, cur) ? ' cur' : ''}" data-p="${esc(p)}" title="${esc(p)}"><b>${esc(short(p))}</b></button>`).join('') + '</div>';
+  }
+  el.innerHTML = h;
+  const inp = $('placeName');
+  if (inp && document.activeElement !== inp) { inp.focus(); inp.select(); }
+}
+function savePlaceName() {
+  const name = ($('placeName').value || '').trim().slice(0, 40);
+  if (!name || !placeEdit) return;
+  const list = (S.cfg.places = S.cfg.places || []);
+  const old = list.find((x) => samePath(x.path, placeEdit.path));
+  if (old) old.name = name; else list.push({ name, path: placeEdit.path });
+  placeEdit = null;
+  saveCfg();
+  renderDest();
+}
+function bindPlaces() {
+  const el = $('places');
+  el.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-pa]');
+    if (a) {
+      e.stopPropagation();
+      const act = a.dataset.pa, list = S.cfg.places || [];
+      if (act === 'ok') return savePlaceName();
+      if (act === 'no') { placeEdit = null; return renderPlaces(); }
+      if (act === 'del') { const [x] = list.splice(Number(a.dataset.i), 1); placeEdit = null; saveCfg(); pushRecent(x.path); return renderDest(); }
+      if (act === 'new') {
+        // pasta atual ainda sem nome: salva ela; se já está salva, escolhe outra pasta primeiro
+        let p = destRoot();
+        if (!p || placeOf(p)) {
+          p = await invoke('pick_folder', { start: destRoot() });
+          if (!p) return;
+          useDest(p);
+          p = destRoot();
+          if (placeOf(p)) return toast(`Essa pasta já está salva como “${placeOf(p).name}”`);
+        }
+        placeEdit = { kind: 'new', path: p };
+        return renderPlaces();
+      }
+      return;
+    }
+    const b = e.target.closest('[data-p]');
+    if (b && !samePath(b.dataset.p, destRoot())) { placeEdit = null; useDest(b.dataset.p); }
+  });
+  el.addEventListener('dblclick', (e) => {
+    const b = e.target.closest('.chip[data-i]');
+    if (!b || e.target.closest('[data-pa]')) return;
+    placeEdit = { kind: 'ren', path: b.dataset.p };
+    renderPlaces();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.target.id !== 'placeName') return;
+    if (e.key === 'Enter') savePlaceName();
+    if (e.key === 'Escape') { e.stopPropagation(); placeEdit = null; renderPlaces(); }
+  });
+  $('bPick').onclick = async () => {
+    const p = await invoke('pick_folder', { start: destRoot() });
+    if (p) useDest(p);
+  };
+}
+
 /** Espaço livre no disco do destino, comparado com o que está marcado para baixar. */
 async function refreshFree() {
   const base = finalBase();
@@ -708,14 +1143,14 @@ function rename(name) {
   return S.opts.prefix + stem + S.opts.suffix + ext;
 }
 function dstRel(f) {
-  const link = S.links[f.l];
-  const parts = f.src.split('/');
-  parts.pop();
-  let acc = String(f.l);
-  const dirs = parts.map((seg) => { acc += '/' + seg; return cleanSeg(dirName(acc, seg)); });
-  const root = link.kind === 'folder' && S.opts.keepRoot ? [cleanSeg(dirName(String(f.l), link.name))] : [];
+  const pl = placeL(f), dir = placeDir(f);
+  const link = pl === -1 ? null : S.links[pl];
+  let acc = keyOf(pl);
+  const dirs = (dir ? dir.split('/') : []).map((seg) => { acc += '/' + seg; return cleanSeg(dirName(acc, seg)); });
+  const isFolder = !!link && link.kind === 'folder';
+  const root = isFolder && S.opts.keepRoot ? [cleanSeg(dirName(String(pl), link.name))] : [];
   // subpasta dentro da raiz: fica entre a pasta do link e o conteúdo dela
-  const inner = link.kind === 'folder' && S.opts.inner ? S.opts.inner.split('\\') : [];
+  const inner = isFolder && S.opts.inner ? S.opts.inner.split('\\') : [];
   return [...root, ...inner, ...dirs, cleanSeg(rename(fileName(f)))].join('/');
 }
 function refreshPreview() {
@@ -725,6 +1160,7 @@ function refreshPreview() {
   if (S.opts.prefix || S.opts.suffix) el.innerHTML = `Prévia: ${esc(leaf)} → <b>${esc(rename(leaf))}</b>`;
   else el.textContent = 'Os nomes ficam como estão no Drive. O sufixo entra antes da extensão.';
   if (f) el.innerHTML += `<br>Vai ficar em: <b>…\\${esc(dstRel(f).replace(/\//g, '\\'))}</b>`;
+  saveSession();
 }
 function bindOpts() {
   const upd = () => {
@@ -737,8 +1173,9 @@ function bindOpts() {
   };
   ['iSub', 'iInner', 'iPre', 'iSuf'].forEach((id) => ($(id).oninput = upd));
   $('swRoot').onclick = () => { S.opts.keepRoot = !S.opts.keepRoot; $('swRoot').classList.toggle('on', S.opts.keepRoot); refreshPreview(); };
-  $('swEnc').onclick = () => { S.cfg.encSend = !S.cfg.encSend; $('swEnc').classList.toggle('on', S.cfg.encSend); $('rowEncPreset').classList.toggle('hide', !S.cfg.encSend); saveCfg(); };
-  $('selEnc').onchange = () => { S.cfg.encPreset = $('selEnc').value; saveCfg(); };
+  $('swEnc').onclick = () => { S.cfg.encSend = !S.cfg.encSend; paintEnc(); saveCfg(); renderTree(); };
+  $('selEnc').onchange = () => { S.cfg.encPreset = $('selEnc').value; saveCfg(); renderTree(); };
+  $('selEncMode').onchange = () => { S.cfg.encAuto = $('selEncMode').value === 'auto'; saveCfg(); };
   $('swOpen').onclick = () => { S.cfg.openAfter = !S.cfg.openAfter; $('swOpen').classList.toggle('on', S.cfg.openAfter); saveCfg(); };
   const setN = (n) => { S.opts.transfers = Math.max(1, Math.min(8, n)); $('nTransfers').textContent = S.opts.transfers; S.cfg.transfers = S.opts.transfers; saveCfg(); };
   $('bLess').onclick = () => setN(S.opts.transfers - 1);
@@ -746,6 +1183,41 @@ function bindOpts() {
   $('bAdv').onclick = () => { $('bAdv').classList.toggle('open'); $('adv').classList.toggle('open'); };
 }
 const saveCfg = () => invoke('write_json', { name: 'config', value: S.cfg }).catch(() => {});
+
+/* ---------------- Mec Encoder: predefinição por vídeo, envio assim que cada um termina ---------------- */
+const encOn = () => !!(S.cfg.encSend && S.enc && S.enc.installed && S.enc.queueOnly && S.enc.presets.length);
+function paintEnc() {
+  $('encBox').classList.toggle('on', !!S.cfg.encSend);
+  $('swEnc').classList.toggle('on', !!S.cfg.encSend);
+}
+/** Predefinição que vale para o vídeo: a dele, se ainda existir no Mec Encoder, senão a padrão. */
+const presetOf = (f) => (f.preset && S.enc && S.enc.presets.includes(f.preset) ? f.preset : S.cfg.encPreset || S.enc.defaultPreset || 'RAW');
+/** Seletor da linha: no vídeo escolhe a dele; na pasta aplica a todos os vídeos de dentro. */
+function presetSel(k) {
+  if (!encOn()) return '';
+  // a padrão aparece só com o nome (valor vazio, segue a padrão se ela mudar); as outras logo abaixo
+  const opts = (cur) => S.enc.presets.filter((n) => n !== S.cfg.encPreset).map((n) => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  if (!k.dir) {
+    if (!isVideo(k.orig)) return '';
+    const f = S.files[k.idx];
+    if (f.sent) return `<span class="psel set" title="Já foi para o Mec Encoder">${esc(presetOf(f))}</span>`;
+    const own = f.preset && f.preset !== S.cfg.encPreset && S.enc.presets.includes(f.preset);
+    return `<select class="psel${own ? ' set' : ''}" data-preset title="Predefinição do Mec Encoder para este vídeo"><option value="">${esc(S.cfg.encPreset)}</option>${opts(own ? f.preset : '')}</select>`;
+  }
+  const vids = k.files.filter((i) => isVideo(leafOf(S.files[i])) && !S.files[i].sent);
+  if (!vids.length) return '';
+  const set = new Set(vids.map((i) => { const p = S.files[i].preset; return p && p !== S.cfg.encPreset ? p : ''; }));
+  const cur = set.size === 1 ? [...set][0] : '*';
+  return `<select class="psel${cur && cur !== '*' ? ' set' : ''}" data-preset-dir title="Predefinição para todos os vídeos desta pasta">${cur === '*' ? '<option value="*" selected>Várias</option>' : ''}<option value="">${esc(S.cfg.encPreset)}</option>${opts(cur)}</select>`;
+}
+/** Manda um vídeo que acabou de baixar: fila parada ou conversão na hora, com a predefinição dele. */
+function sendToEnc(f) {
+  if (!encOn() || f.sent || !f.path || !isVideo(f.path)) return;
+  f.sent = true;
+  invoke('mecenc_send', { files: [f.path], preset: presetOf(f), start: !!S.cfg.encAuto })
+    .then(() => { if (S.run) S.run.encSent = (S.run.encSent || 0) + 1; })
+    .catch((e) => { f.sent = false; toast('Mec Encoder: ' + e, 5000); });
+}
 
 /* ---------------- histórico ---------------- */
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
@@ -759,9 +1231,15 @@ function renderHistory() {
   if (!S.history.length) { el.innerHTML = '<div class="row"><span class="caption" style="margin:0">Nenhum download ainda.</span></div>'; return; }
   el.innerHTML = S.history.map((h, i) => `<div class="row h-row" data-h="${i}">
     <div class="n"><span>${esc(h.name)}</span><em>${esc(new Date(h.when).toLocaleDateString('pt-BR'))} · ${fmtSize(h.bytes)} · ${H_ST[h.status] || ''}</em></div>
-    <div class="d">${esc(h.dest)}</div>${(h.links || []).map((u) => `<div class="l">${esc(u)}</div>`).join('')}</div>`).join('');
+    <div class="d">${esc(h.dest)}</div>${(h.links || []).map((u) => `<button class="l" data-url="${esc(u)}" title="Abrir no Google Drive">${ICO_WEB}<span>${esc(u)}</span></button>`).join('')}</div>`).join('');
 }
 $('hList').addEventListener('click', (e) => {
+  const u = e.target.closest('[data-url]');
+  if (u) {
+    const l = parseLink(u.dataset.url);
+    if (l) openDrive({ ...l, kind: /\/folders\//.test(l.url) ? 'folder' : /\/file\/d\//.test(l.url) ? 'file' : '' });
+    return;
+  }
   const r = e.target.closest('[data-h]');
   if (!r || isBusy()) return;
   const h = S.history[Number(r.dataset.h)];
@@ -780,7 +1258,7 @@ function applyOpts(o) {
 }
 
 /* ---------------- download ---------------- */
-async function startDownload(resume) {
+async function startDownload(resume, only = null) {
   if (isBusy()) return;
   let job;
   if (resume) {
@@ -793,7 +1271,7 @@ async function startDownload(resume) {
     job = {
       v: 2, id: Date.now(), links: S.links, base, root: destRoot(),
       opts: { ...S.opts }, state: 'running', when: new Date().toISOString(),
-      dirs: S.dirs, all: S.files.map((f) => ({ l: f.l, src: f.src, size: f.size, rn: f.rn })), off: [...S.off], dirRen: [...S.dirRen],
+      dirs: S.dirs, all: S.files.map((f) => ({ l: f.l, src: f.src, size: f.size, rn: f.rn, id: f.id, preset: f.preset, sent: f.sent, vl: f.vl, vdir: f.vdir })), off: [...S.off], dirRen: [...S.dirRen],
       items: picked.map((x) => ({ i: x.i, dst: dstRel(x.f) })),
     };
     // dois itens do Drive nunca podem cair no mesmo arquivo do disco
@@ -805,7 +1283,9 @@ async function startDownload(resume) {
     }
   }
   const inJob = new Set(job.items.map((it) => it.i));
-  S.files.forEach((f, i) => { if (inJob.has(i) || !isDone(f)) { f.st = ''; f.bytes = 0; f.speed = 0; f.err = ''; } });
+  // "only": recomeçar um vídeo só; os outros com erro continuam como estão
+  const skip = (i) => only != null && i !== only;
+  S.files.forEach((f, i) => { if ((inJob.has(i) || !isDone(f)) && !skip(i)) { f.st = ''; f.bytes = 0; f.speed = 0; f.err = ''; } });
 
   // 1) o que já existe no destino: mesmo tamanho é pulado, tamanho diferente nunca é tocado
   const paths = job.items.map((it) => localPath(job.base, it.dst));
@@ -814,6 +1294,7 @@ async function startDownload(resume) {
   job.items.forEach((it, k) => {
     const f = S.files[it.i];
     f.path = paths[k];
+    if (skip(it.i)) return;
     if (sizes[k] === -1) { f.st = 'queued'; queue.push(k); }
     else if (sizes[k] === f.size || f.size < 0) f.st = 'exists';
     else { f.st = 'conflict'; conflicts.push(paths[k] + `  (no disco ${fmtSize(sizes[k])}, no Drive ${fmtSize(f.size)})`); }
@@ -846,6 +1327,7 @@ async function startDownload(resume) {
   await invoke('clean_partials', { files: queue.map((k) => paths[k]) }).catch(() => 0);
 
   S.job = job;
+  if (!resume) pushRecent(job.root);
   job.state = 'running';
   await invoke('write_json', { name: 'job', value: job });
   const names = job.links.map((l) => l.name);
@@ -853,7 +1335,7 @@ async function startDownload(resume) {
 
   S.run = {
     group: 'dd' + Date.now(), queue, paths, active: new Map(), retry: [], attempts: {}, busy: false, stop: false, started: Date.now(),
-    total: job.items.reduce((a, it) => a + (S.files[it.i].st === 'conflict' ? 0 : Math.max(0, S.files[it.i].size)), 0), speed: 0,
+    total: job.items.reduce((a, it) => a + (['conflict', 'error'].includes(S.files[it.i].st) ? 0 : Math.max(0, S.files[it.i].size)), 0), speed: 0,
   };
   $('prog').classList.add('show');
   $('pNote').classList.add('hide');
@@ -901,14 +1383,52 @@ async function tick() {
   for (const [k, a] of [...R.active]) {
     const f = S.files[job.items[k].i];
     const stats = await rc('core/stats', { group: a.group }, 20).catch(() => null);
-    if (stats) { f.bytes = stats.bytes || 0; f.speed = stats.speed || 0; speed += f.speed; }
+    if (stats) {
+      // a velocidade que o rclone informa sai errada nos arquivos grandes (baixados em várias partes ao mesmo tempo):
+      // calculamos pela quantidade de bytes que chegou desde a última leitura, suavizada
+      const b = stats.bytes || 0, t = Date.now();
+      if (a.t && b >= a.b) {
+        const inst = ((b - a.b) * 1000) / Math.max(1, t - a.t);
+        a.v = a.v == null ? inst : a.v * 0.8 + inst * 0.2;
+      } else if (a.t && b < a.b) {
+        a.v = 0; // o rclone recomeçou o arquivo do zero
+      }
+      // leituras com mais de 10 s de intervalo = o download estava pausado: o relógio de "parado" recomeça
+      if (!a.moved || b > a.b || t - a.t > 10000) a.moved = t;
+      a.b = b; a.t = t;
+      f.bytes = b; f.speed = a.v || 0; speed += f.speed;
+      // o Google às vezes segura a conexão aberta sem mandar nada e o rclone fica esperando para sempre:
+      // depois de 3 min sem avançar, interrompe e tenta o arquivo de novo
+      if (!a.stalled && t - a.moved > PARADO_MS) {
+        a.stalled = t;
+        await rc('job/stop', { jobid: a.jobid }, 10).catch(() => {});
+      }
+    }
     const st = await rc('job/status', { jobid: a.jobid }, 20).catch((e) => ({ finished: true, success: false, error: String(e) }));
-    if (!st.finished) continue;
+    if (!st.finished) {
+      // às vezes o rclone nem consegue interromper a conexão presa: aí reiniciamos o rclone inteiro
+      const since = a.stalled || a.restart;
+      if (since && Date.now() - since > 30000) return restartRclone();
+      continue;
+    }
     R.active.delete(k);
     if (R.stop) { f.st = 'queued'; f.bytes = 0; continue; }
+    if (a.restart) {
+      // recomeçar a pedido: só o temporário .partial deste arquivo, e ele volta para a frente da fila
+      await invoke('clean_partials', { files: [R.paths[k]] }).catch(() => 0);
+      f.st = 'queued'; f.bytes = 0; f.speed = 0;
+      R.queue.unshift(k);
+      continue;
+    }
+    if (a.stalled) {
+      // só o temporário .partial deste arquivo; o arquivo final nunca chegou a existir
+      await invoke('clean_partials', { files: [R.paths[k]] }).catch(() => 0);
+      failed(k, 'o download ficou parado por 3 minutos');
+      continue;
+    }
     if (st.success) {
       const [sz] = await invoke('stat_files', { paths: [R.paths[k]] });
-      if (sz >= 0 && (sz === f.size || f.size < 0)) { f.st = 'done'; f.bytes = Math.max(0, f.size); f.speed = 0; R.dirty = true; }
+      if (sz >= 0 && (sz === f.size || f.size < 0)) { f.st = 'done'; f.bytes = Math.max(0, f.size); f.speed = 0; R.dirty = true; sendToEnc(f); }
       else failed(k, sz === -1 ? 'o arquivo não apareceu no destino' : 'tamanho final diferente do Drive');
     } else {
       failed(k, st.error || 'falhou');
@@ -920,6 +1440,48 @@ async function tick() {
   const nowT = Date.now();
   R.retry = R.retry.filter((r) => { if (r.at <= nowT) { R.queue.unshift(r.k); return false; } return true; });
   while (R.active.size < job.opts.transfers && R.queue.length) await launch(R.queue.shift());
+}
+
+// Reinicia o rclone quando uma transferência presa não obedece ao pedido de parar. Isso derruba todas as
+// transferências em andamento: a presa conta como uma tentativa com falha, as outras voltam para o começo da fila.
+async function restartRclone() {
+  const R = S.run, job = S.job, ks = [...R.active.keys()];
+  await invoke('rcd_start').catch((e) => console.error(e));
+  // os arquivos finais nunca chegaram a existir: só os temporários .partial dessas transferências
+  await invoke('clean_partials', { files: ks.map((k) => R.paths[k]) }).catch(() => 0);
+  for (const k of ks) {
+    const a = R.active.get(k), f = S.files[job.items[k].i];
+    R.active.delete(k);
+    if (a.stalled) failed(k, 'o download ficou parado por 3 minutos');
+    else { f.st = 'queued'; f.bytes = 0; f.speed = 0; R.queue.unshift(k); }
+    paintRow(job.items[k].i);
+  }
+}
+
+/** Recomeça um vídeo do zero: interrompe se estiver baixando, apaga só o .partial dele e põe na frente da fila. */
+async function restartFile(i) {
+  const job = S.job, R = S.run, f = S.files[i];
+  if (!job || !canRestart(f)) return;
+  const k = job.items.findIndex((it) => it.i === i);
+  if (k < 0) return;
+  if (!R) return startDownload(true, i); // download já terminou com erro: baixa só este
+  R.attempts[k] = 0;
+  R.retry = R.retry.filter((r) => r.k !== k);
+  R.queue = R.queue.filter((q) => q !== k);
+  f.err = '';
+  const a = R.active.get(k);
+  if (a) {
+    if (S.phase === 'paused') return toast('Continue o download para recomeçar este vídeo');
+    if (a.restart) return;
+    a.restart = Date.now(); // o tick termina o serviço quando o rclone confirmar que parou
+    f.speed = 0;
+    await rc('job/stop', { jobid: a.jobid }, 10).catch(() => {});
+  } else {
+    f.st = 'queued'; f.bytes = 0; f.speed = 0;
+    R.queue.unshift(k);
+  }
+  paintRow(i);
+  toast(`Recomeçando ${fileName(f)}`);
 }
 
 async function loop() {
@@ -953,7 +1515,9 @@ function paintProgress() {
   $('pBar').style.setProperty('--p', p.toFixed(4));
   const live = S.phase === 'running' && R.active.size;
   $('pSpeed').textContent = live ? fmtSize(R.speed) + '/s' : '—';
-  $('pEta').textContent = live && R.speed > 0 ? fmtTime((R.total - got) / R.speed) : '—';
+  // com a conexão parada a conta dá milhões de horas: abaixo de 50 KB/s ou acima de 4 dias, não mostra
+  const eta = live && R.speed > 50 * 1024 ? (R.total - got) / R.speed : -1;
+  $('pEta').textContent = eta >= 0 && eta < 4 * 86400 ? fmtTime(eta) : live ? 'aguardando o Drive…' : '—';
   $('pBytes').textContent = `${fmtSize(got)} / ${fmtSize(R.total)}`;
   $('pFiles').textContent = `${okN} de ${n}`;
   $('pEtaK').textContent = 'Tempo restante';
@@ -992,17 +1556,12 @@ async function finish() {
   $('pEta').textContent = fmtTime((Date.now() - R.started) / 1000);
   renderTree();
   refreshFree();
+  if (!errors) clearSession(); // com erro a lista fica guardada para tentar de novo depois
   invoke('notify', { title: errors ? 'MecDrive: terminou com erros' : 'MecDrive: download concluído', body: `${job.links.map((l) => l.name).join(', ')}\n${parts.join(' · ')}` });
   invoke('alerta', { color: errors || conflict ? 'red' : 'green' });
   if (S.cfg.openAfter && done) invoke('open_folder', { path: job.base });
-  if (S.cfg.encSend && S.enc && S.enc.installed && S.enc.queueOnly) {
-    const videos = job.items.map((it) => S.files[it.i]).filter((f) => f.st === 'done' && f.path && isVideo(f.path)).map((f) => f.path);
-    if (videos.length) {
-      invoke('mecenc_send', { files: videos, preset: S.cfg.encPreset || S.enc.defaultPreset || 'RAW' })
-        .then(() => toast(`${plural(videos.length, 'vídeo adicionado', 'vídeos adicionados')} à fila do Mec Encoder`, 4000))
-        .catch((e) => toast('Mec Encoder: ' + e, 5000));
-    }
-  }
+  // cada vídeo já foi mandado ao terminar; aqui só o resumo
+  if (R.encSent) toast(`${plural(R.encSent, 'vídeo foi', 'vídeos foram')} para o Mec Encoder${S.cfg.encAuto ? ' converter' : ', na fila'}`, 4000);
 }
 function explain(err) {
   err = String(err || '');
@@ -1069,19 +1628,61 @@ async function cancelDownload() {
 }
 
 function resetAll() {
-  S.links = []; S.files = []; S.dirs = []; S.off = new Set(); S.closed = new Set(); S.dirRen = new Map(); S.cwd = ''; S.job = null; S.run = null;
+  S.links = []; S.files = []; S.dirs = []; S.off = new Set(); S.closed = new Set(); S.pick = new Set(); S.dirRen = new Map(); S.cwd = ''; S.job = null; S.run = null;
   $('iLink').value = '';
   $('prog').classList.remove('show');
   showEmpty(EMPTY_T, EMPTY_P);
   S.dest.custom = '';
   setPhase('idle');
   renderDest();
+  saveSession();
+}
+
+/* ---------------- sessão: o que está na tela volta igual se o app fechar ---------------- */
+let sessT = 0, sessReady = false; // só grava depois de ler a sessão anterior, senão a tela vazia da abertura apagaria ela
+/** Grava (com um pequeno atraso, para juntar várias mudanças) tudo o que está na tela em session.json. */
+function saveSession() {
+  if (!sessReady) return;
+  clearTimeout(sessT);
+  sessT = setTimeout(() => {
+    const value = !S.links.length ? null : {
+      v: 1, links: S.links, dirs: S.dirs, link: $('iLink').value,
+      files: S.files.map((f) => ({ l: f.l, src: f.src, size: f.size, rn: f.rn, id: f.id, preset: f.preset, sent: f.sent, vl: f.vl, vdir: f.vdir, ...(isDone(f) && f.path ? { st: f.st, path: f.path } : {}) })),
+      off: [...S.off], closed: [...S.closed], dirRen: [...S.dirRen], cwd: S.cwd, opts: { ...S.opts }, dest: S.dest.custom,
+    };
+    invoke('write_json', { name: 'session', value }).catch(() => {});
+  }, 400);
+}
+/** Download concluído sem erro: a próxima abertura começa limpa. */
+function clearSession() {
+  clearTimeout(sessT);
+  invoke('write_json', { name: 'session', value: null }).catch(() => {});
+}
+/** Ao abrir sem download para retomar: volta a lista, as marcações, os nomes e as opções de antes de fechar. */
+async function restoreSession() {
+  const s = await invoke('read_json', { name: 'session' }).catch(() => null);
+  if (!s || s.v !== 1 || !Array.isArray(s.links) || !s.links.length) return;
+  S.links = s.links;
+  S.dirs = s.dirs || [];
+  S.files = (s.files || []).map((f) => ({ ...f }));
+  S.off = new Set(s.off || []);
+  S.closed = new Set(s.closed || []);
+  S.pick = new Set();
+  S.dirRen = new Map(s.dirRen || []);
+  S.cwd = s.cwd || '';
+  if (s.opts) applyOpts({ ...s.opts, transfers: S.opts.transfers });
+  if (s.dest) S.dest.custom = s.dest;
+  $('iLink').value = s.link || '';
+  renderDest();
+  renderTree();
+  refreshPreview();
+  toast('A lista de antes de fechar voltou', 3000);
 }
 
 /** Ao abrir: se o app fechou no meio de um download, continua de onde parou. */
 async function restoreJob() {
   const job = await invoke('read_json', { name: 'job' });
-  if (!job || job.v !== 2 || !job.items || (job.state !== 'running' && job.state !== 'error')) return;
+  if (!job || job.v !== 2 || !job.items || (job.state !== 'running' && job.state !== 'error')) return false;
   S.job = job;
   S.links = job.links;
   S.dirs = job.dirs || [];
@@ -1093,9 +1694,10 @@ async function restoreJob() {
   renderDest();
   renderTree();
   refreshPreview();
-  if (!S.info.hasToken) return;
+  if (!S.info.hasToken) return true;
   toast('Continuando o download de onde parou…', 4000);
   await startDownload(true);
+  return true;
 }
 
 /* ---------------- atualização ---------------- */
@@ -1173,14 +1775,7 @@ async function init() {
     $('iLink').value = splitLinks(text).join('  ');
     addLinks(text);
   });
-  $('bPick').onclick = async () => {
-    const p = await invoke('pick_folder', { start: destRoot() });
-    if (!p) return;
-    // a pasta escolhida passa a ser a padrão das próximas vezes
-    S.dest.custom = S.cfg.dest = p.replace(/[\\/]+$/, '');
-    saveCfg();
-    renderDest();
-  };
+  bindPlaces();
   $('bOpenDest').onclick = () => invoke('open_folder', { path: finalBase() }).catch((e) => toast(String(e)));
   bindOpts();
 
@@ -1210,6 +1805,8 @@ async function init() {
   S.info = await invoke('app_info');
   const cfg = await invoke('read_json', { name: 'config' });
   if (cfg) Object.assign(S.cfg, cfg);
+  // quem vem de uma versão sem locais recentes começa com a última pasta usada
+  if (!S.cfg.recent && S.cfg.dest) S.cfg.recent = [S.cfg.dest];
   S.cfg.zoom = Math.max(ZMIN, Math.min(ZMAX, Number(S.cfg.zoom) || 1));
   zCur = S.cfg.zoom;
   $('tree').style.zoom = zCur;
@@ -1218,14 +1815,12 @@ async function init() {
   // a opção só aparece em quem tem um Mec Encoder que sabe enfileirar sem converter
   S.enc = await invoke('mecenc_info').catch(() => null);
   const hasEnc = !!(S.enc && S.enc.installed && S.enc.queueOnly && S.enc.presets.length);
-  $('rowEnc').classList.toggle('hide', !hasEnc);
+  $('encBox').classList.toggle('hide', !hasEnc);
   if (hasEnc) {
     if (!S.enc.presets.includes(S.cfg.encPreset)) S.cfg.encPreset = S.enc.presets.includes(S.enc.defaultPreset) ? S.enc.defaultPreset : S.enc.presets[0];
     $('selEnc').innerHTML = S.enc.presets.map((n) => `<option ${n === S.cfg.encPreset ? 'selected' : ''}>${esc(n)}</option>`).join('');
-    $('swEnc').classList.toggle('on', !!S.cfg.encSend);
-    $('rowEncPreset').classList.toggle('hide', !S.cfg.encSend);
-  } else {
-    $('rowEncPreset').classList.add('hide');
+    $('selEncMode').value = S.cfg.encAuto ? 'auto' : 'queue';
+    paintEnc();
   }
   S.opts.transfers = S.cfg.transfers || 4;
   $('nTransfers').textContent = S.opts.transfers;
@@ -1237,7 +1832,9 @@ async function init() {
   } catch (e) {
     setStatus('err', String(e));
   }
-  await restoreJob();
+  if (!(await restoreJob())) await restoreSession().catch(() => {});
+  sessReady = true;
+  saveSession();
   checkUpdate(false);
   setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
 }
