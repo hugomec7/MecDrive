@@ -53,6 +53,12 @@ input{font:inherit;color:var(--text);user-select:text;-webkit-user-select:text}
 .upd{position:relative;z-index:2;height:24px;padding:0 8px;border-radius:8px;color:var(--green);font-size:12px;font-weight:500;margin-right:8px;
   box-shadow:0 0 0 1px rgba(76,195,138,.35) inset;transition:background var(--t1) var(--ease)}
 .upd:hover{background:rgba(76,195,138,.12)}
+.upd:disabled{cursor:default}
+.upd span{position:relative}
+.upd.dl{min-width:112px;overflow:hidden;font-variant-numeric:tabular-nums;background:rgba(76,195,138,.08)}
+.upd.dl::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--p,0%);background:rgba(76,195,138,.34);transition:width .15s linear}
+.upd.ready{background:var(--green);color:#0b1a12}
+.upd.ready:hover{background:var(--green);filter:brightness(1.08)}
 .wctl{position:relative;z-index:2;display:flex;height:100%}
 .wctl button{width:44px;height:100%;display:grid;place-items:center;color:var(--text-2);transition:background var(--t1) var(--ease),color var(--t1) var(--ease)}
 .wctl button svg{width:10px;height:10px}
@@ -388,7 +394,7 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
       <svg class="chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.500L5 6.500l3-3"/></svg>
     </button>
     <div class="tb-space"></div>
-    <button class="upd hide" id="bUpdate" title="Abrir a página da nova versão"><span id="updTxt">Atualização disponível</span></button>
+    <button class="upd hide" id="bUpdate" title="Baixar e instalar a versão nova"><span id="updTxt">Atualizar</span></button>
     <div class="wctl">
       <button id="bMin" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg></button>
       <button id="bMax" title="Maximizar"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"/></svg></button>

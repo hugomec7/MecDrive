@@ -406,7 +406,8 @@ fn version_parts(v: &str) -> Vec<u32> {
 #[tauri::command]
 async fn check_update() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let current = env!("CARGO_PKG_VERSION");
+        let current = current_version();
+        let current = current.as_str();
         let r = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .build()
@@ -430,6 +431,155 @@ async fn check_update() -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// A versão instalada atualiza pelo instalador; a portátil (pasta `data` ao lado do exe) troca os arquivos pelo zip.
+fn is_portable(root: &Path) -> bool {
+    root.join("data").is_dir()
+}
+
+/// Versão que o app diz ter. `MECDRIVE_FAKE_VERSION` só existe para testar a atualização com a release publicada.
+fn current_version() -> String {
+    std::env::var("MECDRIVE_FAKE_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// Arquivo da atualização já baixado e conferido, esperando ser instalado.
+static UPDATE_READY: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+
+/// Baixa da última release o instalador (ou o zip, na portátil), conferindo o SHA256 que o GitHub publica.
+/// O progresso vai para a interface pelo evento `upd-progress`.
+#[tauri::command]
+async fn update_download(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use tauri::Emitter;
+    let portable = is_portable(&state.root);
+    tauri::async_runtime::spawn_blocking(move || {
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).build();
+        let rel: Value = agent
+            .get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
+            .set("User-Agent", "MecDrive")
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|e| format!("não consegui consultar o GitHub: {e}"))?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        let tag = rel.get("tag_name").and_then(Value::as_str).unwrap_or("").to_string();
+        if tag.is_empty() || version_parts(&tag) <= version_parts(&current_version()) {
+            return Err("não há versão mais nova".to_string());
+        }
+        let suffix = if portable { "_portable.zip" } else { "_x64-setup.exe" };
+        let asset = rel
+            .get("assets")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|x| x.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with("MecDrive_") && n.ends_with(suffix))))
+            .ok_or("a versão nova não tem o arquivo de atualização")?;
+        let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+        let url = asset.get("browser_download_url").and_then(Value::as_str).unwrap_or("");
+        let total = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let want = asset.get("digest").and_then(Value::as_str).and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_ascii_lowercase();
+        if !url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) || name.contains(['/', '\\', ':']) {
+            return Err("endereço de atualização inesperado".to_string());
+        }
+        if want.len() != 64 {
+            return Err("o GitHub não informou a assinatura do arquivo; atualize pela página da versão".to_string());
+        }
+        let dir = std::env::temp_dir().join("MecDrive-update");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(name);
+        let mut reader = agent.get(url).set("User-Agent", "MecDrive").call().map_err(|e| format!("falha ao baixar: {e}"))?.into_reader();
+        let mut file = fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let (mut done, mut last) = (0u64, Instant::now());
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("falha ao baixar: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            hasher.update(&buf[..n]);
+            done += n as u64;
+            if last.elapsed() >= Duration::from_millis(150) {
+                last = Instant::now();
+                let _ = app.emit("upd-progress", json!({ "done": done, "total": total }));
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if got != want || (total > 0 && done != total) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err("o arquivo baixado veio diferente do publicado; tente de novo".to_string());
+        }
+        let _ = app.emit("upd-progress", json!({ "done": done, "total": total }));
+        *UPDATE_READY.lock().unwrap() = Some((path, portable));
+        Ok(json!({ "version": tag, "portable": portable }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Fecha o app e instala o que `update_download` deixou pronto. O MecDrive abre sozinho depois.
+#[tauri::command]
+fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (path, portable) = UPDATE_READY.lock().unwrap().clone().ok_or("a atualização não foi baixada")?;
+    if portable {
+        // A portátil não tem instalador: um PowerShell espera o app fechar, troca os exes e abre de novo.
+        // A pasta data\ (token, histórico) não é tocada.
+        let dir = path.parent().ok_or("pasta temporária inválida")?.to_path_buf();
+        let script = dir.join("atualizar.ps1");
+        fs::write(&script, PORTABLE_UPDATE_PS1).map_err(|e| e.to_string())?;
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+            .arg(&script)
+            .arg("-AppPid")
+            .arg(std::process::id().to_string())
+            .arg("-Zip")
+            .arg(&path)
+            .arg("-Root")
+            .arg(&state.root)
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    } else {
+        // /P mostra só a barrinha de progresso, /UPDATE mantém atalhos e dados, /R abre o app no fim.
+        Command::new(&path).args(["/P", "/UPDATE", "/R"]).spawn().map_err(|e| e.to_string())?;
+    }
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        app2.exit(0);
+    });
+    Ok(())
+}
+
+const PORTABLE_UPDATE_PS1: &str = r#"param([int]$AppPid, [string]$Zip, [string]$Root)
+$ErrorActionPreference = 'Stop'
+$log = Join-Path (Split-Path $Zip) 'atualizar.log'
+function Say($t) { Add-Content -LiteralPath $log -Value ("{0:HH:mm:ss} {1}" -f (Get-Date), $t) }
+try {
+  try { Wait-Process -Id $AppPid -Timeout 60 } catch {}
+  Start-Sleep -Milliseconds 800
+  $tmp = Join-Path (Split-Path $Zip) 'extraido'
+  if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  Expand-Archive -LiteralPath $Zip -DestinationPath $tmp -Force
+  $src = Join-Path $tmp 'MecDrive'
+  if (-not (Test-Path -LiteralPath $src)) { $src = $tmp }
+  foreach ($f in 'bin\rclone.exe', 'mecdrive-cli.exe', 'THIRD-PARTY.md', 'MecDrive.exe') {
+    $s = Join-Path $src $f
+    if (-not (Test-Path -LiteralPath $s)) { continue }
+    $d = Join-Path $Root $f
+    New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
+    for ($i = 0; ; $i++) {
+      try { Copy-Item -LiteralPath $s -Destination $d -Force; Say "ok $f"; break }
+      catch { if ($i -ge 40) { throw }; Start-Sleep -Milliseconds 500 }
+    }
+  }
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+} catch { Say "erro: $_" }
+Start-Process -FilePath (Join-Path $Root 'MecDrive.exe') -WorkingDirectory $Root
+"#;
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
@@ -619,6 +769,8 @@ fn main() {
             disk_free,
             reveal,
             check_update,
+            update_download,
+            update_install,
             open_url,
             open_drive,
             copy_text,

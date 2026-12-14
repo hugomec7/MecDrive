@@ -32,6 +32,7 @@ No primeiro uso o app pede login no Google. O login é feito pelo rclone no seu 
 - Abrir no navegador ou copiar o link do Drive de cada pasta e vídeo
 - Subpasta, prefixo e sufixo nos nomes, manter ou não a pasta raiz do link, downloads simultâneos
 - Opcional, para quem usa o Mec Encoder 0.3.12 ou mais novo: cada vídeo vai para ele assim que termina de baixar, só na fila ou já convertendo, com uma predefinição para cada vídeo
+- Atualiza dentro do app: um clique baixa a versão nova e outro reinicia já atualizado
 - Troca caracteres que o Windows não aceita em nomes (uma pasta `11/22/26` vira `11-22-26`)
 - Mostra o espaço livre do disco de destino antes de baixar
 - Progresso por arquivo e geral, pausar, cancelar, histórico, aviso de versão nova

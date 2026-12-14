@@ -1706,10 +1706,65 @@ async function checkUpdate(manual) {
     const u = await invoke('check_update');
     S.update = u;
     $('bUpdate').classList.toggle('hide', !u.newer);
-    if (u.newer) $('updTxt').textContent = `Atualização ${u.latest} disponível`;
-    if (manual) toast(u.newer ? `Versão ${u.latest} disponível` : u.latest ? 'Você já está na versão mais recente' : 'Ainda não há versões publicadas no GitHub');
+    if (u.newer && !updating && !updReady) $('updTxt').textContent = `Atualizar para ${verTxt(u.latest)}`;
+    if (manual) { if (u.newer) { if (!updReady) runUpdate(); } else toast(u.latest ? 'Você já está na versão mais recente' : 'Ainda não há versões publicadas no GitHub'); }
   } catch (e) {
     if (manual) toast('Não consegui consultar o GitHub: ' + e, 4000);
+  }
+}
+
+/** Atualização em dois cliques: o 1º baixa na hora (barra no próprio botão), o 2º fecha, instala e abre de novo. */
+let updating = false, updReady = false;
+const verTxt = (v) => String(v || '').replace(/^v/i, '');
+function updBar(pct) { $('bUpdate').style.setProperty('--p', pct + '%'); }
+async function runUpdate() {
+  if (!S.update?.newer) return;
+  if (updReady) return applyUpdate();
+  if (updating) return;
+  updating = true;
+  const b = $('bUpdate'), txt = $('updTxt');
+  b.classList.add('dl');
+  b.disabled = true;
+  updBar(0);
+  txt.textContent = 'Baixando 0%';
+  const un = await window.__TAURI__.event.listen('upd-progress', (e) => {
+    const { done, total } = e.payload || {};
+    if (!total) return;
+    const pct = Math.min(100, Math.floor((done / total) * 100));
+    updBar(pct);
+    txt.textContent = `Baixando ${pct}%`;
+  });
+  try {
+    await invoke('update_download');
+    updReady = true;
+    b.classList.remove('dl');
+    b.classList.add('ready');
+    b.title = 'Fecha, instala e abre o MecDrive de novo';
+    txt.textContent = 'Reiniciar e atualizar';
+  } catch (e) {
+    toast('Não deu para baixar a atualização: ' + e, 6000);
+    b.classList.remove('dl');
+    txt.textContent = `Atualizar para ${verTxt(S.update.latest)}`;
+  } finally {
+    b.disabled = false;
+    updating = false;
+    un();
+  }
+}
+async function applyUpdate() {
+  if (S.run) {
+    const ok = await ask('Reiniciar com download em andamento?', 'O MecDrive fecha, instala e abre de novo sozinho, e o download continua de onde parou.',
+      [{ label: 'Depois', value: false }, { label: 'Reiniciar', value: true, bold: true }]);
+    if (!ok) return;
+    await stopJobs(); // job.state continua "running": é isso que faz retomar depois de abrir
+  } else saveSession();
+  $('updTxt').textContent = 'Reiniciando…';
+  $('bUpdate').disabled = true;
+  await new Promise((r) => setTimeout(r, 500)); // deixa a sessão terminar de gravar
+  try { await invoke('update_install'); } catch (e) {
+    toast('Não deu para instalar: ' + e, 6000);
+    $('bUpdate').disabled = false;
+    $('updTxt').textContent = 'Reiniciar e atualizar';
   }
 }
 
@@ -1763,7 +1818,7 @@ async function init() {
   };
   $('bAppDir').onclick = () => invoke('open_folder', { path: S.info.root });
   $('bCheck').onclick = () => checkUpdate(true);
-  $('bUpdate').onclick = () => S.update && invoke('open_url', { url: S.update.url }).catch((e) => toast(String(e)));
+  $('bUpdate').onclick = runUpdate;
 
   $('bRead').onclick = () => addLinks($('iLink').value);
   $('iLink').addEventListener('keydown', (e) => { if (e.key === 'Enter') addLinks($('iLink').value); });
