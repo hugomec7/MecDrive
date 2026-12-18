@@ -22,7 +22,7 @@ const S = {
   dest: { custom: '' }, // pasta escolhida nesta sessão; vazia = a última usada (cfg.dest) ou Downloads\\MecDrive
   dirRen: new Map(), // caminho da pasta na árvore -> novo nome
   cwd: '', // pasta aberta no modo de navegar
-  opts: { sub: '', inner: '', prefix: '', suffix: '', keepRoot: false, transfers: 4 },
+  opts: { sub: '', inner: '', prefix: '', suffix: '', keepRoot: true, transfers: 4 }, // cada link na pasta dele: com vários links nada se mistura
   enc: null, // Mec Encoder neste PC: { installed, queueOnly, presets, defaultPreset }
   free: null,
   job: null,
@@ -137,9 +137,11 @@ async function driveGet(query, rk) {
       return await call();
     } catch (e) {
       const msg = String(e);
-      if (msg.startsWith('HTTP 401') && n === 0) {
-        // token vencido: qualquer chamada do rclone renova e grava o novo token
-        await rc('operations/about', { fs: 'gdrive:' }, 30).catch(() => {});
+      if (msg.startsWith('HTTP 401') && n < 3) {
+        // token vencido: qualquer chamada do rclone renova e grava o novo token; a gravação no arquivo
+        // pode demorar um pouco, então espera e tenta de novo (era isso que deixava o 1º link sem nome)
+        if (n === 0) await rc('operations/about', { fs: 'gdrive:' }, 30).catch(() => {});
+        await sleep(700 * (n + 1));
       } else if (/HTTP (403|429|5\d\d)|[rR]ateLimit/.test(msg) && n < 3) {
         await sleep(900 * 2 ** n); // limite de chamadas do Google: espera e tenta de novo
       } else {
@@ -550,7 +552,7 @@ function renderTree() {
     return `<div class="trow dir ${k.link != null ? 'link' : ''} ${st || !k.files.length ? '' : 'off'}" ${pad} data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" ${only ? 'data-only="1"' : ''}${k.nova ? ' data-nova="1"' : ''}${dragDir(k) && !only ? ' data-drag="1"' : ''}>
       <button class="chev ${open ? 'open' : ''} ${k.kids.size || only ? '' : 'none'}" data-tog>${CHEV}</button>
       <button class="cb ${st}" data-chk>${CB}</button>${k.link != null ? linkMark(k.link) : ICO_DIR}
-      <span class="nm"><span ${ren(true)}>${esc(label)}</span>${k.nova ? '<span class="nv">nova</span>' : ''}</span>
+      <span class="nm"><span ${ren(true)}>${esc(label)}</span>${k.nova ? '<span class="nv">nova</span>' : ''}${k.link != null && !S.opts.keepRoot ? '<span class="nv nr" title="&quot;Manter a pasta raiz do link&quot; está desligado: o conteúdo vai direto para o destino">sem pasta no disco</span>' : ''}</span>
       ${k.files.some((i) => isDone(S.files[i]) && S.files[i].path) ? `<span class="stt"><button class="rv" data-revealdir title="Abrir esta pasta">${ICO_OPEN}</button></span>` : ''}
       ${presetSel(only ? { ...k, files: k.files } : k)}<span class="sz">${k.files.length ? fmtSize(only ? only.size : k.size) : 'vazia'}</span>${rmBtn(k)}</div>`;
   };
@@ -562,6 +564,10 @@ function renderTree() {
     <div class="tn"><span ${ren(true)}>${esc(k.name)}</span></div><div class="ts">${k.files.length ? `${plural(k.files.length, 'arquivo', 'arquivos')} · ${fmtSize(k.size)}` : 'vazia'}</div></div>`;
   const byName = (a, b) => natCmp(a.name, b.name);
   const sorted = (n) => [...n.kids.values()].sort((a, b) => (a.link != null || b.link != null ? 0 : a.dir === b.dir ? byName(a, b) : a.dir ? -1 : 1));
+  // "Subpasta dentro da raiz": só aparece na lista, como uma pasta entre a do link e o conteúdo dela
+  const innerParts = S.opts.inner ? S.opts.inner.split('\\').filter(Boolean) : [];
+  const innerRow = (name, depth) => `<div class="trow dir inner" style="padding-left:${8 + depth * 20}px" title="Subpasta dentro da raiz (Opções avançadas)">
+      <span class="chev none"></span><span class="cb ghost"></span>${ICO_DIR}<span class="nm"><span>${esc(name)}</span><span class="nv">subpasta</span></span></div>`;
   // com mais de um link, cada link fica numa caixa própria; o que está fora dos links fica numa caixa à parte
   const many = S.links.length > 1;
   let grp = null;
@@ -579,7 +585,13 @@ function renderTree() {
       for (const k of sorted(n)) {
         if (n === root) group(k);
         const pad = `style="padding-left:${8 + depth * 20}px"`;
-        if (k.dir) { html.push(dirRow(k, pad, k.name)); if (!S.closed.has(k.path)) walk(k, depth + 1); }
+        if (k.dir) {
+          html.push(dirRow(k, pad, k.name));
+          if (S.closed.has(k.path)) continue;
+          let d = depth + 1;
+          if (k.link != null) innerParts.forEach((p) => html.push(innerRow(p, d++)));
+          walk(k, d);
+        }
         else html.push(fileRow(k, pad));
       }
     };
@@ -1274,10 +1286,11 @@ function bindOpts() {
     S.opts.prefix = cleanName($('iPre').value);
     S.opts.suffix = cleanName($('iSuf').value);
     renderDest();
+    if (S.links.length) renderTree();
     refreshPreview();
   };
   ['iSub', 'iInner', 'iPre', 'iSuf'].forEach((id) => ($(id).oninput = upd));
-  $('swRoot').onclick = () => { S.opts.keepRoot = !S.opts.keepRoot; $('swRoot').classList.toggle('on', S.opts.keepRoot); refreshPreview(); };
+  $('swRoot').onclick = () => { S.opts.keepRoot = !S.opts.keepRoot; $('swRoot').classList.toggle('on', S.opts.keepRoot); if (S.links.length) renderTree(); refreshPreview(); };
   $('swEnc').onclick = () => { S.cfg.encSend = !S.cfg.encSend; paintEnc(); saveCfg(); renderTree(); };
   $('selEnc').onchange = () => { S.cfg.encPreset = $('selEnc').value; saveCfg(); renderTree(); };
   $('selEncMode').onchange = () => { S.cfg.encAuto = $('selEncMode').value === 'auto'; saveCfg(); };
@@ -1753,7 +1766,7 @@ function saveSession() {
   clearTimeout(sessT);
   sessT = setTimeout(() => {
     const value = !S.links.length ? null : {
-      v: 1, links: S.links, dirs: S.dirs, link: $('iLink').value,
+      v: 2, links: S.links, dirs: S.dirs, link: $('iLink').value,
       files: S.files.map((f) => ({ l: f.l, src: f.src, size: f.size, rn: f.rn, id: f.id, preset: f.preset, sent: f.sent, vl: f.vl, vdir: f.vdir, ...(isDone(f) && f.path ? { st: f.st, path: f.path } : {}) })),
       off: [...S.off], closed: [...S.closed], dirRen: [...S.dirRen], cwd: S.cwd, opts: { ...S.opts }, dest: S.dest.custom,
     };
@@ -1768,7 +1781,7 @@ function clearSession() {
 /** Ao abrir sem download para retomar: volta a lista, as marcações, os nomes e as opções de antes de fechar. */
 async function restoreSession() {
   const s = await invoke('read_json', { name: 'session' }).catch(() => null);
-  if (!s || s.v !== 1 || !Array.isArray(s.links) || !s.links.length) return;
+  if (!s || (s.v !== 1 && s.v !== 2) || !Array.isArray(s.links) || !s.links.length) return;
   S.links = s.links;
   S.dirs = s.dirs || [];
   S.files = (s.files || []).map((f) => ({ ...f }));
@@ -1777,7 +1790,8 @@ async function restoreSession() {
   S.pick = new Set();
   S.dirRen = new Map(s.dirRen || []);
   S.cwd = s.cwd || '';
-  if (s.opts) applyOpts({ ...s.opts, transfers: S.opts.transfers });
+  // até a 1.2.2 "manter a pasta raiz" vinha desligado sem ninguém escolher: a lista antiga volta com ele ligado
+  if (s.opts) applyOpts({ ...s.opts, transfers: S.opts.transfers, ...(s.v === 1 ? { keepRoot: true } : {}) });
   if (s.dest) S.dest.custom = s.dest;
   $('iLink').value = s.link || '';
   renderDest();

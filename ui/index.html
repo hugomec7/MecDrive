@@ -223,6 +223,9 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
   background:#1D1D20;box-shadow:0 0 0 1px var(--accent-ink) inset,0 8px 24px rgba(0,0,0,.5);font-size:12px;color:var(--text);white-space:nowrap}
 .tree.drop{box-shadow:0 0 0 1px var(--accent-ink) inset}
 .nv{margin-left:8px;font-size:11px;font-weight:500;color:var(--accent-ink)}
+.nv.nr{color:var(--text-3)}
+.cb.ghost{visibility:hidden}
+.trow.inner .nm{color:var(--text-2)}
 .hb.mv:hover{color:var(--accent-ink)}
 .mvmenu{width:280px;max-height:min(420px,calc(100vh - 80px));overflow:auto}
 .mvmenu .mk{font-size:12px;color:var(--text-3);padding:8px 8px 4px}
@@ -467,7 +470,7 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
           </div>
           <div class="caption" id="preview">O sufixo entra antes da extensão</div>
           <div class="group">
-            <div class="row"><label>Manter a pasta raiz do link</label><button class="switch" id="swRoot" aria-label="Manter a pasta raiz do link"></button></div>
+            <div class="row"><label>Manter a pasta raiz do link</label><button class="switch on" id="swRoot" aria-label="Manter a pasta raiz do link"></button></div>
             <div class="row"><label>Abrir a pasta ao concluir</label><button class="switch" id="swOpen" aria-label="Abrir a pasta ao concluir"></button></div>
             <div class="row"><label>Downloads ao mesmo tempo</label>
               <div class="stepper"><button id="bLess">−</button><span id="nTransfers">4</span><button id="bMore">+</button></div></div>
