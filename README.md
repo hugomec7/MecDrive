@@ -27,7 +27,8 @@ No primeiro uso o app pede login no Google. O login é feito pelo rclone no seu 
 - Recomeça um vídeo do zero com um clique, sem mexer nos outros; um arquivo parado por 3 minutos é retomado sozinho
 - Quatro modos de ver o conteúdo: árvore, lista, grade e navegar por pastas como no Drive
 - Renomear pastas e arquivos na própria lista antes de baixar (muda só o nome no disco)
-- Criar pastas na lista e arrastar vídeos e pastas para elas antes de baixar, como no Windows (também pelo botão direito)
+- Criar pastas na lista e arrastar vídeos e pastas (as do Drive também) para onde quiser antes de baixar, como no Windows, com Ctrl+Z para desfazer
+- Vários links de uma vez, cada um com sua cor e número na lista
 - Locais de salvamento salvos com nome e recentes, para trocar o destino com um clique
 - Abrir no navegador ou copiar o link do Drive de cada pasta e vídeo
 - Subpasta, prefixo e sufixo nos nomes, manter ou não a pasta raiz do link, downloads simultâneos

@@ -47,6 +47,8 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'; Start
 node tools/cdp.js 9333 eval "DD.S.phase"
 node tools/cdp.js 9333 evalfile caminho\script.js
 node tools/cdp.js 9333 shot print.png
+node tools/cdp.js 9333 drag 530,560 530,230      # mouse de verdade: aperta, arrasta e solta
+node tools/cdp.js 9333 key z ctrl
 ```
 
 `window.DD` expõe o estado (`DD.S`) e as funções principais (`addLinks`, `startDownload`, `togglePause`, `cancelDownload`, `setView`, `setZoom`). Baixe sempre para uma pasta temporária, nunca para a pasta de trabalho real de alguém.

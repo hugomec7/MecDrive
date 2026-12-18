@@ -159,6 +159,7 @@ async function connect() {
   S.email = '';
   if (S.info.hasRclone && S.info.hasToken) {
     await invoke('rcd_start');
+    setTimeout(fixLinkNames, 1500); // nome provisório de um link que entrou com o Google sem responder
     driveGet('about?fields=user(emailAddress)').then((a) => {
       S.email = (a.user && a.user.emailAddress) || '';
       $('accEmail').value = S.email || 'conectado';
@@ -223,16 +224,43 @@ function showEmpty(title, text, spin) {
 const EMPTY_T = 'Cole um ou vários links do Google Drive';
 const EMPTY_P = 'A árvore de pastas aparece aqui com os tamanhos, para você escolher o que baixar. Os nomes e as subpastas ficam exatamente como estão no Drive.';
 
+/* Com mais de um link, cada um ganha uma cor e um número, para saber de longe de qual link é cada arquivo. */
+const LINK_COLORS = ['#4d9bff', '#e0a54a', '#4cc38a', '#b48cf2', '#e5707a', '#3fc1c9'];
+const linkColor = (i) => LINK_COLORS[i % LINK_COLORS.length];
+const linkMark = (i) => (S.links.length > 1 ? `<span class="lno" style="--lc:${linkColor(i)}">${i + 1}</span>` : ICO_LINK);
+const TMP_NAME = 'Pasta do Drive';
+const driveMeta = (p) => driveGet(`files/${p.id}?fields=id,name,mimeType,size&supportsAllDrives=true`, p.rk ? `${p.id}/${p.rk}` : '');
+/** Troca o nome provisório "Pasta do Drive" pelo nome de verdade quando o Google responder. */
+let fixingNames = false;
+async function fixLinkNames() {
+  if (fixingNames || !S.info.hasToken) return;
+  fixingNames = true;
+  try {
+    for (const l of S.links) {
+      if (!(l.tmpName || (l.kind === 'folder' && l.name === TMP_NAME))) continue;
+      try {
+        const m = await driveMeta(l);
+        if (m && m.name && S.links.includes(l)) { l.name = m.name; delete l.tmpName; if (S.links.length) renderTree(); refreshPreview(); }
+      } catch { /* tenta de novo na próxima vez */ }
+    }
+  } finally { fixingNames = false; }
+}
+setInterval(fixLinkNames, 60 * 1000);
+
 async function readOne(p) {
   let meta = null;
-  try {
-    meta = await driveGet(`files/${p.id}?fields=id,name,mimeType,size&supportsAllDrives=true`, p.rk ? `${p.id}/${p.rk}` : '');
-  } catch (e) {
-    // a consulta do nome falhou (limite de chamadas do Google, por exemplo): se o rclone conseguir listar,
-    // é uma pasta e seguimos com um nome provisório em vez de recusar o link
-    if (/HTTP 404|notFound/i.test(String(e))) throw e;
+  for (let t = 0; t < 3 && !meta; t++) {
+    try {
+      meta = await driveMeta(p);
+    } catch (e) {
+      // a consulta do nome falhou (limite de chamadas do Google, por exemplo): se o rclone conseguir listar,
+      // é uma pasta e seguimos com um nome provisório, que fixLinkNames troca pelo certo depois
+      if (/HTTP 404|notFound/i.test(String(e))) throw e;
+      if (t < 2) await sleep(1200);
+    }
   }
-  const link = { url: p.url, id: p.id, rk: p.rk, name: meta ? meta.name : 'Pasta do Drive', kind: !meta || meta.mimeType === 'application/vnd.google-apps.folder' ? 'folder' : 'file' };
+  const link = { url: p.url, id: p.id, rk: p.rk, name: meta ? meta.name : TMP_NAME, kind: !meta || meta.mimeType === 'application/vnd.google-apps.folder' ? 'folder' : 'file' };
+  if (!meta) link.tmpName = true;
   let files, dirs = [];
   if (link.kind === 'folder') {
     const r = await rc('operations/list', { fs: srcFs(link), remote: '', opt: { recurse: true, noModTime: true } });
@@ -256,6 +284,7 @@ async function addLinks(text) {
   if (S.phase === 'done' || S.phase === 'error') { S.job = null; $('prog').classList.remove('show'); }
   const fresh = parsed.filter((p, i) => !S.links.some((l) => l.id === p.id) && parsed.findIndex((q) => q.id === p.id) === i);
   if (!fresh.length) return toast('Esse link já está na lista');
+  hist.undo.push(snapState()); hist.redo = []; // Ctrl+Z tira de novo o link que entrou
   setPhase('reading');
   if (!S.links.length) showEmpty('Lendo o link…', 'Buscando nomes, subpastas e tamanhos no Drive.', true);
   const errors = [], failed = [];
@@ -280,8 +309,57 @@ async function addLinks(text) {
   if (S.links.length) renderTree();
   else showEmpty('Não consegui ler o link', errors[0] || '');
   if (errors.length && S.links.length) ask('Um link não pôde ser lido', errors[0], [{ label: 'OK', value: true, bold: true }]);
+  if (S.links.some((l) => l.tmpName)) setTimeout(fixLinkNames, 5000);
   refreshPreview();
   refreshFree();
+}
+
+/* Ctrl+Z / Ctrl+Y: desfaz e refaz o que muda a lista antes de baixar (mover, pastas, nomes, tirar links).
+   Cada passo guarda uma cópia da lista como estava. */
+const hist = { undo: [], redo: [] };
+const snapState = () => JSON.stringify({ links: S.links, files: S.files, dirs: S.dirs, off: [...S.off], dirRen: [...S.dirRen], keepRoot: !!S.opts.keepRoot });
+/** Roda fn e, se a lista mudou, guarda o estado de antes para o Ctrl+Z. */
+function record(fn) {
+  const before = snapState();
+  const r = fn();
+  if (snapState() !== before) { hist.undo.push(before); if (hist.undo.length > 100) hist.undo.shift(); hist.redo = []; }
+  return r;
+}
+function restoreSnap(txt) {
+  const o = JSON.parse(txt);
+  S.links = o.links; S.files = o.files; S.dirs = o.dirs; S.off = new Set(o.off); S.dirRen = new Map(o.dirRen);
+  S.opts.keepRoot = o.keepRoot; $('swRoot').classList.toggle('on', o.keepRoot);
+  S.pick = new Set();
+  if (S.phase !== 'idle' && S.phase !== 'error') { S.job = null; $('prog').classList.remove('show'); setPhase('idle'); }
+  if (S.links.length) renderTree(); else showEmpty(EMPTY_T, EMPTY_P);
+  refreshPreview(); refreshFree(); refreshGo();
+}
+function undoRedo(redo) {
+  if (isBusy() || S.phase === 'reading') return;
+  const from = redo ? hist.redo : hist.undo, to = redo ? hist.undo : hist.redo;
+  if (!from.length) return toast(redo ? 'Nada para refazer' : 'Nada para desfazer', 1400);
+  to.push(snapState());
+  restoreSnap(from.pop());
+  toast(redo ? 'Refeito' : 'Desfeito', 1200);
+}
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.target.closest && e.target.closest('input,textarea,select')) return; // no campo de texto vale o Ctrl+Z dele
+  if (document.body.classList.contains('sheet-on')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoRedo(false); }
+  else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); undoRedo(true); }
+});
+/** Tira todos os links da lista (nada é apagado do disco). Dá para voltar com Ctrl+Z. */
+function clearAll() {
+  if (isBusy() || !S.links.length) return;
+  record(() => {
+    S.job = null;
+    $('prog').classList.remove('show');
+    keepOnly(() => false);
+    if (S.phase !== 'idle') setPhase('idle');
+  });
+  toast('A lista foi limpa. Ctrl+Z traz de volta.', 3000);
 }
 
 /** Tira itens da lista do app (nunca do disco) e reorganiza os índices. */
@@ -293,7 +371,8 @@ function keepOnly(keepFile, keepLink = () => true) {
     if (keepLink(i) && S.files.some((f, k) => f.l === i && keepFile(f, k))) { map.set(i, links.length); links.push(l); }
   });
   const files = S.files.filter((f, k) => map.has(f.l) && keepFile(f, k));
-  S.dirs = S.dirs.filter((d) => d.nova ? d.l === -1 || map.has(d.l) : map.has(d.l) && files.some((f) => f.l === d.l && f.src.startsWith(d.path + '/')))
+  const holds = (d) => files.some((f) => (f.l === d.l && f.src.startsWith(d.path + '/')) || (placeL(f) === d.l && (placeDir(f) + '/').startsWith(d.path + '/')));
+  S.dirs = S.dirs.filter((d) => (d.l === -1 || map.has(d.l)) && (d.nova || holds(d)))
     .map((d) => ({ ...d, l: d.l === -1 ? -1 : map.get(d.l) }));
   files.forEach((f) => {
     f.l = map.get(f.l);
@@ -320,7 +399,7 @@ function clearDownloaded() {
   if (!n) return;
   S.job = null;
   $('prog').classList.remove('show');
-  keepOnly((f) => !isDone(f));
+  record(() => keepOnly((f) => !isDone(f)));
   if (S.phase !== 'idle') setPhase('idle');
   toast(`${plural(n, 'item saiu', 'itens saíram')} da lista. Os arquivos continuam no disco.`, 3600);
 }
@@ -456,6 +535,8 @@ function renderTree() {
     : isDone(S.files[k.idx]) ? '<span class="hb"></span>' : `<button class="hb mv" data-move title="Mover para outra pasta (Ctrl + clique escolhe vários)">${ICO_MOVE}</button>`);
   const rmBtn = (k) => orgBtn(k) + driveBtns(k) + (k.link != null ? `<button class="hb lx" data-rm="${k.link}" title="Tirar este link da lista">${ICO_X}</button>`
     : k.nova && canRen ? `<button class="hb lx" data-rmdir title="Desfazer esta pasta (os vídeos voltam para o lugar deles)">${ICO_X}</button>` : '<span class="hb"></span>');
+  // qualquer pasta pode ir para outro lugar, menos a pasta do próprio link e pasta com arquivo já baixado
+  const dragDir = (k) => canRen && k.link == null && !k.files.some((i) => isDone(S.files[i]));
   const tip = (k) => esc(k.name === k.orig ? k.name : `${k.name}  (no Drive: ${k.orig})`);
   const fileRow = (k, pad, sub) => `<div class="trow ${S.off.has(k.idx) ? 'off' : ''} ${S.pick.has(k.idx) ? 'picked' : ''}" ${pad} data-file="${k.idx}"${canRen && !isDone(S.files[k.idx]) ? ' data-drag="1"' : ''}>
       <span class="chev none"></span>
@@ -466,9 +547,9 @@ function renderTree() {
   const dirRow = (k, pad, label, only) => {
     const open = !S.closed.has(k.path);
     const st = checkState(k.files);
-    return `<div class="trow dir ${k.link != null ? 'link' : ''} ${st || !k.files.length ? '' : 'off'}" ${pad} data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" ${only ? 'data-only="1"' : ''}${k.nova ? ' data-nova="1"' : ''}${k.nova && canRen && !only ? ' data-drag="1"' : ''}>
+    return `<div class="trow dir ${k.link != null ? 'link' : ''} ${st || !k.files.length ? '' : 'off'}" ${pad} data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" ${only ? 'data-only="1"' : ''}${k.nova ? ' data-nova="1"' : ''}${dragDir(k) && !only ? ' data-drag="1"' : ''}>
       <button class="chev ${open ? 'open' : ''} ${k.kids.size || only ? '' : 'none'}" data-tog>${CHEV}</button>
-      <button class="cb ${st}" data-chk>${CB}</button>${k.link != null ? ICO_LINK : ICO_DIR}
+      <button class="cb ${st}" data-chk>${CB}</button>${k.link != null ? linkMark(k.link) : ICO_DIR}
       <span class="nm"><span ${ren(true)}>${esc(label)}</span>${k.nova ? '<span class="nv">nova</span>' : ''}</span>
       ${k.files.some((i) => isDone(S.files[i]) && S.files[i].path) ? `<span class="stt"><button class="rv" data-revealdir title="Abrir esta pasta">${ICO_OPEN}</button></span>` : ''}
       ${presetSel(only ? { ...k, files: k.files } : k)}<span class="sz">${k.files.length ? fmtSize(only ? only.size : k.size) : 'vazia'}</span>${rmBtn(k)}</div>`;
@@ -476,20 +557,34 @@ function renderTree() {
   const fileTile = (k) => `<div class="tile ${S.off.has(k.idx) ? 'off' : ''}" data-file="${k.idx}" title="${tip(k)}">
     <div class="th">${fileIco(k.name)}<button class="cb ${S.off.has(k.idx) ? '' : 'on'}" data-chk>${CB}</button><span class="tha">${driveBtns(k)}</span></div>
     <div class="tn"><span ${ren(!isDone(S.files[k.idx]))}>${esc(k.name)}</span></div><div class="ts">${fmtSize(k.size)}</div><span class="stt" data-stt></span></div>`;
-  const dirTile = (k) => `<div class="tile ${checkState(k.files) ? '' : 'off'}" data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" data-enter="1" title="${tip(k)}"${k.nova ? ' data-nova="1"' : ''}${k.nova && canRen ? ' data-drag="1"' : ''}>
-    <div class="th">${k.link != null ? ICO_LINK : ICO_DIR}<button class="cb ${checkState(k.files)}" data-chk>${CB}</button><span class="tha">${driveBtns(k)}</span></div>
+  const dirTile = (k) => `<div class="tile ${checkState(k.files) ? '' : 'off'}" data-dir="${esc(k.path)}" data-orig="${esc(k.orig)}" data-cur="${esc(k.name)}" data-enter="1" title="${tip(k)}"${k.nova ? ' data-nova="1"' : ''}${dragDir(k) ? ' data-drag="1"' : ''}>
+    <div class="th">${k.link != null ? linkMark(k.link) : ICO_DIR}<button class="cb ${checkState(k.files)}" data-chk>${CB}</button><span class="tha">${driveBtns(k)}</span></div>
     <div class="tn"><span ${ren(true)}>${esc(k.name)}</span></div><div class="ts">${k.files.length ? `${plural(k.files.length, 'arquivo', 'arquivos')} · ${fmtSize(k.size)}` : 'vazia'}</div></div>`;
   const byName = (a, b) => natCmp(a.name, b.name);
   const sorted = (n) => [...n.kids.values()].sort((a, b) => (a.link != null || b.link != null ? 0 : a.dir === b.dir ? byName(a, b) : a.dir ? -1 : 1));
+  // com mais de um link, cada link fica numa caixa própria; o que está fora dos links fica numa caixa à parte
+  const many = S.links.length > 1;
+  let grp = null;
+  const group = (k) => {
+    if (!many) return;
+    const g = k.link != null ? 'L' + k.link : 'solto';
+    if (g === grp && g === 'solto') return;
+    if (grp) html.push('</div>');
+    html.push(k.link != null ? `<div class="lgrp" style="--lc:${linkColor(k.link)}">` : '<div class="lgrp solto">');
+    grp = g;
+  };
+  const endGroup = () => { if (grp) html.push('</div>'); grp = null; };
   if (view === 'details') {
     const walk = (n, depth) => {
       for (const k of sorted(n)) {
+        if (n === root) group(k);
         const pad = `style="padding-left:${8 + depth * 20}px"`;
         if (k.dir) { html.push(dirRow(k, pad, k.name)); if (!S.closed.has(k.path)) walk(k, depth + 1); }
         else html.push(fileRow(k, pad));
       }
     };
     walk(root, 0);
+    endGroup();
   } else if (view === 'browse') {
     // navegar como no Drive: uma pasta por vez, clique para entrar, trilha para voltar
     let found = S.cwd ? findNode(root, S.cwd) : null;
@@ -501,6 +596,7 @@ function renderTree() {
   } else {
     // lista e grade: por link, as pastas viram cabeçalhos com o caminho completo
     for (const top of sorted(root)) {
+      group(top);
       if (!top.dir) {
         html.push(view === 'list' ? fileRow(top, '') : `<div class="tiles flat">${fileTile(top)}</div>`);
         continue;
@@ -527,6 +623,7 @@ function renderTree() {
         }
       }
     }
+    endGroup();
   }
   el.innerHTML = html.join('');
   document.querySelectorAll('#vSeg button').forEach((b) => b.classList.toggle('active', b.dataset.v === view));
@@ -539,6 +636,7 @@ function renderTree() {
   el.scrollTop = scroll;
   $('treeName').textContent = S.links.length === 1 ? dirName('0', S.links[0].name) : `${S.links.length} links`;
   $('bNewDir').classList.toggle('hide', !canRen);
+  $('bClearAll').classList.toggle('hide', isBusy());
   refreshSummary();
   saveSession();
 }
@@ -611,7 +709,7 @@ function startRename(row) {
     if (closed) return;
     closed = true;
     const v = cleanSeg(input.value.trim());
-    if (save && input.value.trim()) {
+    if (save && input.value.trim()) record(() => {
       if (isDir && row.dataset.nova) {
         renameNewDir(row.dataset.dir, v);
       } else if (isDir) {
@@ -626,7 +724,7 @@ function startRename(row) {
       } else {
         f.rn = v === stemOf(leafOf(f)) ? undefined : v;
       }
-    }
+    });
     renderTree();
     refreshPreview();
   };
@@ -673,8 +771,10 @@ $('tree').addEventListener('click', (e) => {
   if (rm) {
     if (!canEdit()) return;
     const l = Number(rm.dataset.rm);
-    if (S.phase !== 'idle') { S.job = null; $('prog').classList.remove('show'); setPhase('idle'); }
-    return keepOnly(() => true, (i) => i !== l);
+    return record(() => {
+      if (S.phase !== 'idle') { S.job = null; $('prog').classList.remove('show'); setPhase('idle'); }
+      keepOnly(() => true, (i) => i !== l);
+    });
   }
   const row = e.target.closest('[data-file],[data-dir]');
   if (!row) return;
@@ -752,7 +852,8 @@ function folderList() {
   return out;
 }
 /** Muda o lugar dos vídeos; voltar para a pasta original apaga a mudança. */
-function moveTo(idxs, key) {
+function moveTo(idxs, key) { record(() => moveTo0(idxs, key)); }
+function moveTo0(idxs, key) {
   const { l, dir } = parseKey(key);
   idxs.forEach((i) => {
     const f = S.files[i];
@@ -766,7 +867,8 @@ function moveTo(idxs, key) {
   refreshPreview();
 }
 /** Desfaz uma pasta nova (e as novas de dentro): os vídeos voltam para o lugar de origem. */
-function removeNewDir(key) {
+function removeNewDir(key) { record(() => removeNewDir0(key)); }
+function removeNewDir0(key) {
   const { l, dir } = parseKey(key), under = (p) => p === dir || p.startsWith(dir + '/');
   S.dirs = S.dirs.filter((d) => !(d.nova && d.l === l && under(d.path)));
   S.files.forEach((f) => { if (f.vdir != null && placeL(f) === l && under(placeDir(f))) { delete f.vl; delete f.vdir; } });
@@ -871,6 +973,7 @@ function openPath(key) {
 /** Cria a pasta nova em "inKey" (com os vídeos idxs dentro) e já deixa o nome em edição. */
 function newFolder(inKey = defaultKey(), idxs = []) {
   if (!canEdit() || !S.links.length) return;
+  hist.undo.push(snapState()); hist.redo = [];
   const { l, dir } = parseKey(inKey);
   const name = freeName(l, dir, 'Nova pasta');
   const path = dir ? dir + '/' + name : name;
@@ -878,18 +981,18 @@ function newFolder(inKey = defaultKey(), idxs = []) {
   const key = keyOf(l) + '/' + path;
   openPath(key);
   if (S.cfg.view === 'browse') S.cwd = inKey === 'N' ? '' : inKey;
-  moveTo(idxs, key); // redesenha a lista
+  moveTo0(idxs, key); // redesenha a lista
   const row = document.querySelector(`#tree [data-dir="${CSS.escape(key)}"]`);
   if (row) { row.scrollIntoView({ block: 'nearest' }); startRename(row); }
 }
-/** Leva uma pasta nova (com tudo dentro) de um lugar para outro, ou troca o nome dela. */
+/** Leva uma pasta (nova ou do Drive, com tudo dentro) de um lugar para outro, ou troca o nome dela. */
 function reprefix(fromKey, toKey) {
   const a = parseKey(fromKey), b = parseKey(toKey);
   const under = (p) => p === a.dir || p.startsWith(a.dir + '/');
   const swap = (p) => b.dir + p.slice(a.dir.length);
-  S.dirs.forEach((d) => { if (d.nova && d.l === a.l && under(d.path)) { d.l = b.l; d.path = swap(d.path); } });
+  S.dirs.forEach((d) => { if (d.l === a.l && under(d.path)) { d.l = b.l; d.path = swap(d.path); } });
   S.files.forEach((f) => {
-    if (f.vdir == null || placeL(f) !== a.l || !under(placeDir(f))) return;
+    if (placeL(f) !== a.l || !under(placeDir(f))) return;
     f.vl = b.l; f.vdir = swap(placeDir(f));
     if (f.vl === f.l && f.vdir === srcDir(f)) { delete f.vl; delete f.vdir; }
   });
@@ -904,7 +1007,8 @@ function renameNewDir(key, name) {
   const n = freeName(l, parent, name);
   reprefix(key, keyOf(l) + '/' + (parent ? parent + '/' + n : n));
 }
-function moveNewDir(fromKey, toKey) {
+function moveNewDir(fromKey, toKey) { record(() => moveNewDir0(fromKey, toKey)); }
+function moveNewDir0(fromKey, toKey) {
   if (toKey === fromKey || toKey.startsWith(fromKey + '/')) return; // não cabe dentro dela mesma
   const a = parseKey(fromKey), b = parseKey(toKey);
   const name = a.dir.slice(a.dir.lastIndexOf('/') + 1);
@@ -972,7 +1076,8 @@ document.addEventListener('mouseup', (e) => {
   const t = dropTarget(e.clientX, e.clientY);
   drag = null;
   if (!t) return;
-  const to = t.dataset && t.dataset.dir != null ? t.dataset.dir : defaultKey();
+  const fr = document.elementFromPoint(e.clientX, e.clientY)?.closest('#tree [data-file]');
+  const to = t.dataset && t.dataset.dir != null ? t.dataset.dir : fr ? keyOfFile(S.files[Number(fr.dataset.file)]) : defaultKey();
   if (d.dir) moveNewDir(d.dir, to); else moveTo(d.idx, to);
 });
 
@@ -1259,6 +1364,7 @@ function applyOpts(o) {
 
 /* ---------------- download ---------------- */
 async function startDownload(resume, only = null) {
+  hist.undo = []; hist.redo = []; // depois de baixar, voltar a lista para trás não faz sentido
   if (isBusy()) return;
   let job;
   if (resume) {
@@ -1628,6 +1734,7 @@ async function cancelDownload() {
 }
 
 function resetAll() {
+  hist.undo = []; hist.redo = [];
   S.links = []; S.files = []; S.dirs = []; S.off = new Set(); S.closed = new Set(); S.pick = new Set(); S.dirRen = new Map(); S.cwd = ''; S.job = null; S.run = null;
   $('iLink').value = '';
   $('prog').classList.remove('show');
@@ -1677,6 +1784,7 @@ async function restoreSession() {
   renderTree();
   refreshPreview();
   toast('A lista de antes de fechar voltou', 3000);
+  setTimeout(fixLinkNames, 3000);
 }
 
 /** Ao abrir: se o app fechou no meio de um download, continua de onde parou. */
@@ -1850,6 +1958,7 @@ async function init() {
   }, { passive: false });
   $('vSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) setView(b.dataset.v); });
   $('bClear').onclick = clearDownloaded;
+  $('bClearAll').onclick = clearAll;
 
   $('bGo').onclick = () => startDownload(S.phase === 'error' && !!S.job);
   $('bPause').onclick = togglePause;

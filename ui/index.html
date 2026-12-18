@@ -203,6 +203,16 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
 .trow.dir .nm{font-weight:500}
 .trow.dir .stt{width:auto}
 .trow.link .nm{font-weight:600}
+.lgrp{--lc:var(--text-3);position:relative;border-radius:12px;padding:4px 4px 4px 12px;
+  background:color-mix(in srgb,var(--lc) 5%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--lc) 30%,transparent) inset}
+.lgrp::before{content:'';position:absolute;left:4px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--lc)}
+.lgrp.solto{background:none;box-shadow:0 0 0 1px var(--line) inset}
+.lgrp+.lgrp{margin-top:12px}
+.lgrp>.trow.link{background:color-mix(in srgb,var(--lc) 14%,transparent);margin-bottom:4px}
+.lgrp>.trow.link:hover{background:color-mix(in srgb,var(--lc) 20%,transparent)}
+.lno{width:18px;height:18px;flex:none;border-radius:6px;background:var(--lc);color:#0c0d0f;font-size:11px;font-weight:600;
+  display:grid;place-items:center;font-variant-numeric:tabular-nums}
+.th .lno{width:24px;height:24px;font-size:13px;border-radius:7px}
 /* pastas novas e mover vídeos */
 .trow.picked{background:rgba(77,155,255,.12)}
 .trow.picked:hover{background:rgba(77,155,255,.16)}
@@ -488,6 +498,7 @@ main{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;padd
           <div class="t"><div class="n" id="treeName"></div><div class="s" id="treeSum"></div></div>
           <button class="pill-btn hide" id="bNewDir" title="Cria uma pasta; depois arraste vídeos ou a própria pasta para onde quiser">Nova pasta</button>
           <button class="pill-btn hide" id="bClear" title="Tira da lista os arquivos já baixados. Nada é apagado do disco.">Limpar baixados</button>
+          <button class="pill-btn hide" id="bClearAll" title="Tira todos os links da lista. Nada é apagado do disco, e Ctrl+Z traz de volta.">Limpar lista</button>
           <div class="vseg" id="vSeg">
             <button data-v="details" title="Detalhes (árvore)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3.500h5M5 8h9M5 12.500h9M2 8h.01M2 12.500h.01"/></svg></button>
             <button data-v="list" title="Lista"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.500 4h11M2.500 8h11M2.500 12h11"/></svg></button>
